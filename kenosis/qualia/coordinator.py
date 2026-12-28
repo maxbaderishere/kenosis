@@ -1,0 +1,433 @@
+"""Координатор QUALIA: договоры, допуск, доставка, отзыв (§6).
+
+Участников опрашивают, допускают и слушают одновременно. Неделимы только
+решения самого координатора: между проверкой и записью в журнал нет ни одного
+``await``, поэтому допуск и отзыв всегда упорядочены.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from kenosis.clocks import CoordinatorClock
+from kenosis.errors import Denial, NothingToShare, NullSpaceError, QualiaDenied
+from kenosis.qualia.adapter import Link, SubjectAdapter
+from kenosis.qualia.incidents import RESPONSES, Incident
+from kenosis.qualia.journal import (
+    ActRecord,
+    Admitted,
+    Consented,
+    Dispatched,
+    Ended,
+    GrantRecord,
+    IncidentRaised,
+    Journal,
+    Opened,
+    Proposed,
+    Received,
+)
+from kenosis.qualia.terms import (
+    Act,
+    ActKey,
+    Consent,
+    GrantKey,
+    Mode,
+    Outcome,
+    QLevel,
+    Receipt,
+    ReceiptStatus,
+    Terms,
+)
+from kenosis.registry import Review, SoulRegistry, review
+from kenosis.space import SpaceDirectory, SpaceRef
+
+
+@dataclass(frozen=True, slots=True)
+class Runtime:
+    """Сборка протокола и её предельная глубина."""
+
+    name: str
+    max_level: QLevel
+
+
+EDEN = Runtime("qualia-runtime 5.0.14", QLevel.SENSORY)
+SERPENT = Runtime("SERPENT 3.7", QLevel.MNEMONIC)
+FLN_04 = Runtime("FLN-04 / исследовательский стенд", QLevel.EMPATHIC)
+
+
+# Проверка получает цепочку от нового акта к корню и возвращает причину отказа.
+AdmissionGuard = Callable[[Sequence[Act]], str | None]
+
+
+class Coordinator:
+    def __init__(
+        self,
+        directory: SpaceDirectory,
+        registry: SoulRegistry,
+        clock: CoordinatorClock,
+        *,
+        runtime: Runtime = EDEN,
+        journal: Journal | None = None,
+        guards: Iterable[AdmissionGuard] = (),
+        patience_ms: int = 5_000,
+    ) -> None:
+        self.clock = clock
+        self.runtime = runtime
+        self.journal = journal or Journal()
+        self._directory = directory
+        self._registry = registry
+        self._guards = tuple(guards)
+        self._patience_ms = patience_ms
+        self.on_refusal: Callable[[NullSpaceError], None] | None = None
+        self._links: dict[str, Link] = {}
+        self._ready: dict[GrantKey, set[str]] = {}  # теряется при перезапуске, и это верно
+
+    def attach(self, link: Link) -> None:
+        self._links[link.adapter.who] = link
+
+    # --- NEGOTIATING ---
+
+    async def negotiate(self, terms: Terms) -> bool:
+        """Предложить договор всем сразу. Первый отказ или молчание его отменяет."""
+        self.propose(terms)
+        asked = [
+            asyncio.create_task(self._links[who].adapter.consider(terms))
+            for who in sorted(terms.members)
+        ]
+        try:
+            for answer in asyncio.as_completed(asked, timeout=self._patience_ms / 1000):
+                consent = await answer
+                if consent is None:
+                    self._end(terms.key, "участник", "отказ")
+                    return False
+                self.accept(terms.key, consent)
+        except TimeoutError:
+            self._end(terms.key, "QUALIA", "молчание не даёт согласия")
+            return False
+        finally:
+            for task in asked:
+                task.cancel()
+        return True
+
+    def propose(self, terms: Terms) -> None:
+        if terms.level > self.runtime.max_level:
+            raise self._denied(Denial.RUNTIME, terms, f"{self.runtime.name} до {self.runtime.max_level}")
+        if self._directory.find(terms.space) is None:
+            raise self._denied(Denial.WRONG_SPACE, terms, str(terms.space))
+        if terms.clock_epoch != self.clock.epoch:
+            raise self._denied(Denial.CLOCK_LOST, terms, terms.clock_epoch)
+        for who in terms.members:
+            if who not in self._links or not self._registry.is_known(who):
+                raise self._denied(Denial.NOT_A_SUBJECT, terms, who)
+        for key, record in list(self.journal.grants.items()):
+            if key.session_id != terms.session_id:
+                continue
+            if record.terms.space != terms.space:
+                raise self._denied(Denial.WRONG_SPACE, terms, f"сеанс открыт в {record.terms.space}")
+            if key.grant_id == terms.grant_id:
+                if key.revision >= terms.revision:
+                    raise self._denied(Denial.STALE_REVISION, terms, str(terms.key))
+                self._end(key, "QUALIA", "новая редакция")
+        self.journal.append(Proposed(terms))
+
+    def accept(self, grant: GrantKey, consent: Consent) -> None:
+        """Записать согласие, если оно дано ровно на этот договор."""
+        record = self._live_grant(grant)
+        if consent.by not in record.terms.members or consent.digest != record.terms.digest:
+            raise self._denied(Denial.CONSENT_MISMATCH, record.terms, consent.by)
+        self.journal.append(Consented(grant, consent.by))
+
+    # --- CALIBRATING ---
+
+    async def calibrate(self, grant: GrantKey, threshold: float = 0.9) -> float:
+        """Проверить на нейтральных образцах, различает ли получатель качества и порядок.
+
+        Неудача закрывает договор. Другой способ участия сам собой не подставляется.
+        """
+        record = self._live_grant(grant)
+        if record.consents != record.terms.members:
+            raise self._denied(Denial.NOT_OPEN, record.terms, "согласились не все")
+        source = self._links[record.terms.source].adapter.sensorium
+        worst = 1.0
+        for channel in sorted(record.terms.scope):
+            shown = source.neutral(channel)
+            codes = [source.encode(percept) for percept in shown]
+            for who in sorted(record.terms.receivers):
+                receiver = self._links[who].adapter.sensorium
+                heard = [receiver.reconstruct(code).channel for code in codes]
+                hits = sum(a.channel == b for a, b in zip(shown, heard, strict=True))
+                worst = min(worst, hits / len(shown))
+        if worst < threshold:
+            self._end(grant, "QUALIA", f"калибровка: точность {worst:.0%}")
+        else:
+            self.journal.append(Opened(grant))
+        return worst
+
+    # --- OPEN ---
+
+    async def gather_ready(self, grant: GrantKey) -> None:
+        """Спросить готовность у всех одновременно. Она годится на один допуск."""
+        terms = self._live_grant(grant).terms
+        members = sorted(terms.members)
+        answers = await asyncio.gather(*(self._links[w].adapter.ready(terms) for w in members))
+        if self.journal.grants[grant].ended is None:
+            self._ready[grant] = {w for w, ok in zip(members, answers, strict=True) if ok}
+
+    def admit(
+        self,
+        grant: GrantKey,
+        act_id: str,
+        channel: str,
+        *,
+        parent: ActKey | None = None,
+        gain: float | None = None,
+        scene_event_id: str | None = None,
+        via: SpaceRef | None = None,
+    ) -> ActRecord:
+        """Проверить всё и записать ADMIT одним неделимым действием.
+
+        Повтор с теми же параметрами возвращает прежнее решение.
+        """
+        record = self.journal.grants.get(grant)
+        if record is None:
+            raise self._denied(Denial.UNKNOWN_GRANT, None, str(grant))
+        terms = record.terms
+        key = ActKey(terms.session_id, terms.space.generation, act_id)
+        known_parent = self.journal.acts.get(parent) if parent else None
+        shown_as = terms.shown_as(channel)
+        act = Act(
+            key=key,
+            grant=grant,
+            mode=terms.mode,
+            source=terms.source,
+            participants=terms.members if terms.mode is Mode.SYNAPSIS else terms.receivers,
+            channel=channel,
+            root=known_parent.act.root if known_parent else parent or key,
+            parent=parent,
+            scene_event_id=scene_event_id,
+            gain=gain,
+            shown_as=shown_as if shown_as != channel else None,
+        )
+        if via is not None and via != terms.space:
+            raise self._denied(Denial.WRONG_SPACE, terms, f"запрос из {via}")
+        if (existing := self.journal.acts.get(key)) is not None:
+            if existing.act != act:
+                raise self._denied(Denial.ACT_CONFLICT, terms, str(key))
+            return existing
+        self._check_admissible(record, act)
+        self._ready.pop(grant, None)
+        self.journal.append(Admitted(act, self.clock.now))
+        return self.journal.acts[key]
+
+    async def carry_out(self, key: ActKey) -> ActRecord:
+        """Допустить всех участников одновременно и собрать квитанции."""
+        record = self.journal.acts[key]
+        if record.dispatched:
+            raise self._denied(Denial.REPLAY, self.journal.grants[record.act.grant].terms, str(key))
+        self._check_in_force(self.journal.grants[record.act.grant])
+        source = self._links[record.act.source].adapter
+        try:
+            sample = source.capture(record.act.channel)
+        except NothingToShare as missing:
+            self._refused(missing)
+            raise
+        deadline = sample.duration_ms + self._patience_ms
+
+        async def involve(who: str) -> None:
+            self.journal.append(Dispatched(key, who))
+            try:
+                async with asyncio.timeout(deadline / 1000):
+                    receipt = await self._links[who].deliver(record.act, sample)
+            except TimeoutError:
+                return  # исход у этого участника неизвестен
+            self._note_receipt(record, receipt)
+
+        await asyncio.gather(*(involve(who) for who in sorted(record.act.participants)))
+        return record
+
+    async def share(self, grant: GrantKey, act_id: str, channel: str, **origin: Any) -> ActRecord:
+        """Обычный путь одного акта: готовность, допуск, исполнение."""
+        await self.gather_ready(grant)
+        record = self.journal.grants.get(grant)
+        # До записи ADMIT: иначе угасшее ощущение оставило бы акт в вечном IN_DOUBT.
+        if record and not self._links[record.terms.source].adapter.holds(channel):
+            raise self._refused(NothingToShare(
+                f"{record.terms.source} сейчас не испытывает {channel}", audience=[record.terms.source]
+            ))  # fmt: skip
+        return await self.carry_out(self.admit(grant, act_id, channel, **origin).act.key)
+
+    async def query(self, key: ActKey) -> Outcome:
+        """Уточнить судьбу акта у тех, чья квитанция пропала. Ощущение не повторяется."""
+        record = self.journal.acts[key]
+        missing = [
+            who
+            for who in sorted(record.act.participants)
+            if record.status_of(who) is ReceiptStatus.UNKNOWN and who in self._links
+        ]
+        answers = await asyncio.gather(
+            *(self._links[who].status(key, record.act.grant) for who in missing)
+        )
+        for receipt in answers:
+            self._note_receipt(record, receipt)
+        return record.outcome
+
+    # --- DRAINING / CLOSED ---
+
+    async def revoke(self, grant: GrantKey, by: str) -> None:
+        """Отозвать согласие. Запись в журнале появляется раньше любого ожидания."""
+        record = self.journal.grants[grant]
+        if by not in record.terms.members:
+            raise self._denied(Denial.NOT_A_SUBJECT, record.terms, by)
+        self._end(grant, by, "отзыв")
+        await asyncio.gather(
+            *(self._links[w].halt(grant) for w in record.terms.members if w in self._links)
+        )
+
+    async def leave(self, ref: SpaceRef, who: str) -> None:
+        """Выйти из сцены и всех её договоров, не дожидаясь остальных."""
+        space = self._directory.find(ref)
+        if space is not None and who in space.members:
+            space.leave(who)
+        self._registry.disconnect(ref, who)
+        mine = [
+            key
+            for key, record in self.journal.grants.items()
+            if record.terms.space == ref and who in record.terms.members and record.ended is None
+        ]
+        if who in self._links:
+            for key in mine:
+                self._links[who].adapter.halt(key)  # собственный адаптер останавливается сразу
+        await asyncio.gather(*(self.revoke(key, who) for key in mine))
+
+    def report(self, session_id: str, incident: Incident) -> None:
+        """Зарегистрировать инцидент. Его первое действие вступает в силу немедленно."""
+        self.journal.append(IncidentRaised(session_id, incident))
+
+    # --- наблюдение ---
+
+    def session_open(self, ref: SpaceRef) -> bool:
+        return any(
+            r.terms.space == ref and r.ended is None for r in self.journal.grants.values()
+        )
+
+    def pending_acts(self, ref: SpaceRef) -> int:
+        return sum(
+            r.outcome is Outcome.IN_DOUBT
+            for r in self.journal.acts.values()
+            if self.journal.grants[r.act.grant].terms.space == ref
+        )
+
+    def review(self, ref: SpaceRef) -> Review:
+        """Что можно делать с остатком среды. Права удалять у координатора нет."""
+        snapshot = self._registry.snapshot(
+            ref, pending_acts=self.pending_acts(ref), session_open=self.session_open(ref)
+        )
+        return review(snapshot, self._registry.version(ref))
+
+    def act_json(self, key: ActKey) -> dict[str, Any]:
+        """Запись об акте в формате §6.4."""
+        record = self.journal.acts[key]
+        act = record.act
+        return {
+            "session_id": key.session_id,
+            "generation": key.generation,
+            "grant_id": act.grant.grant_id,
+            "revision": act.grant.revision,
+            "scene_event_id": act.scene_event_id,
+            "act_id": key.act_id,
+            "root_act_id": act.root.act_id,
+            "parent_act_id": act.parent.act_id if act.parent else None,
+            "admit_index": record.admit_index,
+            "admitted_at": record.admitted_at,
+            "receipts": {w: record.status_of(w).value for w in sorted(act.participants)},
+            "outcome": record.outcome.value,
+            "payload_stored": False,
+        }
+
+    # --- внутреннее ---
+
+    def _refused(self, error: NullSpaceError) -> NullSpaceError:
+        if self.on_refusal is not None:
+            self.on_refusal(error)
+        return error
+
+    def _denied(self, reason: Denial, terms: Terms | None, detail: str = "") -> QualiaDenied:
+        """Подготовить отказ для ``raise`` и сообщить о нём. В журнал QUALIA он не входит."""
+        error = QualiaDenied(
+            reason,
+            detail,
+            grant=terms.key if terms else None,
+            audience=terms.members if terms else (),
+        )
+        self._refused(error)
+        return error
+
+    def _live_grant(self, grant: GrantKey) -> GrantRecord:
+        record = self.journal.grants.get(grant)
+        if record is None:
+            raise self._denied(Denial.UNKNOWN_GRANT, None, str(grant))
+        if record.ended is not None:
+            raise self._denied(Denial.ENDED, record.terms, record.ended)
+        return record
+
+    def _check_in_force(self, record: GrantRecord) -> None:
+        """Условия, без которых нельзя ни допускать акт, ни начинать допущенный."""
+        terms = record.terms
+        if record.ended is not None:
+            raise self._denied(Denial.ENDED, terms, record.ended)
+        if terms.clock_epoch != self.clock.epoch:
+            raise self._denied(Denial.CLOCK_LOST, terms, terms.clock_epoch)
+        if not terms.valid_from <= self.clock.now < terms.valid_until:
+            raise self._denied(Denial.EXPIRED, terms, f"сейчас {self.clock.now}")
+        for incident in self.journal.incidents.get(terms.session_id, ()):
+            if terms.level in RESPONSES[incident].blocks:
+                raise self._denied(Denial.INCIDENT, terms, incident.value)
+
+    def _check_admissible(self, record: GrantRecord, act: Act) -> None:
+        terms = record.terms
+        self._check_in_force(record)
+        if not record.opened:
+            raise self._denied(Denial.NOT_OPEN, terms)
+        space = self._directory.find(terms.space)
+        if space is None or not terms.members <= space.members:
+            raise self._denied(Denial.WRONG_SPACE, terms, str(terms.space))
+        if strangers := space.members - terms.scene_members:
+            raise self._denied(Denial.UNDECLARED_WITNESS, terms, ", ".join(sorted(strangers)))
+        if act.channel not in terms.scope:
+            raise self._denied(Denial.OUT_OF_SCOPE, terms, act.channel)
+        if record.spent >= terms.max_acts:
+            raise self._denied(Denial.LIMIT, terms)
+        if self._ready.get(act.grant, set()) != terms.members:
+            raise self._denied(Denial.NOT_READY, terms)
+        chain = self.journal.ancestry(act)
+        for guard in self._guards:
+            if objection := guard(chain):
+                raise self._denied(Denial.GUARD, terms, objection)
+
+    def _end(self, grant: GrantKey, by: str, reason: str) -> None:
+        self._ready.pop(grant, None)
+        if self.journal.grants[grant].ended is None:
+            self.journal.append(Ended(grant, by, reason))
+
+    def _note_receipt(self, record: ActRecord, receipt: Receipt | None) -> None:
+        """Записать новое свидетельство. Окончательный ответ не переписывается."""
+        if receipt is None or record.status_of(receipt.by) is not ReceiptStatus.UNKNOWN:
+            return
+        if receipt != record.receipts.get(receipt.by):
+            self.journal.append(Received(record.act.key, receipt))
+
+
+__all__ = [
+    "EDEN",
+    "FLN_04",
+    "SERPENT",
+    "AdmissionGuard",
+    "Coordinator",
+    "Denial",
+    "QualiaDenied",
+    "Runtime",
+    "SubjectAdapter",
+]

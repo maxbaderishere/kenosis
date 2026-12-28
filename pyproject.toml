@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kenosis"
+version = "0.1.0"
+description = "Симуляция Провиденс, протокола QUALIA и Нулевых пространств"
+requires-python = ">=3.11"
+dependencies = ["numpy>=2.0", "torch>=2.4"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-xdist>=3", "mypy>=1.11"]
+
+[project.scripts]
+kenosis = "kenosis.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["kenosis*"]
+
+[tool.setuptools.package-data]
+kenosis = ["data/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.mypy]
+strict = true
+packages = ["kenosis"]

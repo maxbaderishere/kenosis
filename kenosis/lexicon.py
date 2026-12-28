@@ -1,0 +1,25 @@
+"""Словарь Плеромы: имена и расшифровки из §10–11 технического референса."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from importlib.resources import files
+
+
+@dataclass(frozen=True, slots=True)
+class Term:
+    name: str
+    expansion: str | None  # None: буквенная расшифровка не утверждена
+    meaning: str
+
+
+def load_lexicon() -> tuple[Term, ...]:
+    text = files("kenosis").joinpath("data/lexicon.json").read_text(encoding="utf-8")
+    return tuple(Term(raw["name"], raw["expansion"], raw["meaning"]) for raw in json.loads(text))
+
+
+def look_up(words: str) -> tuple[Term, ...]:
+    """Найти термины по части имени. У одного имени бывает несколько расшифровок."""
+    wanted = words.casefold()
+    return tuple(term for term in load_lexicon() if wanted in term.name.casefold())

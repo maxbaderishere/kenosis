@@ -1,0 +1,79 @@
+"""Аксиома мира о связи Ковчегов, вынесенная за пределы протокола (§2.2, §5.1).
+
+SYNAPSIS связывает участников так, что акт начинается у всех в одно мгновение
+либо не начинается ни у кого. Код протокола об этом слое не знает: он видит
+только квитанции. Поэтому два мира ниже для него неразличимы.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from abc import ABC, abstractmethod
+from collections.abc import Mapping
+
+from kenosis.clocks import WorldTime
+from kenosis.qualia.terms import Act, ActKey
+from kenosis.subject import Phenomenon
+
+
+async def wait_first(time: WorldTime, timeout_ms: float, *events: asyncio.Event) -> None:
+    """Дождаться любого из событий или истечения срока."""
+    waiters = [asyncio.ensure_future(event.wait()) for event in events]
+    deadline = asyncio.ensure_future(time.sleep(timeout_ms))
+    try:
+        await asyncio.wait([*waiters, deadline], return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in (*waiters, deadline):
+            task.cancel()
+
+
+class _Gate:
+    """Точка встречи одного акта. Решение принимается один раз и для всех."""
+
+    def __init__(self) -> None:
+        self.arrived: set[str] = set()
+        self.settled = asyncio.Event()
+        self.phenomena: Mapping[str, Phenomenon] = {}
+
+
+class Realm(ABC):
+    def __init__(self, time: WorldTime) -> None:
+        self._time = time
+        self._gates: dict[ActKey, _Gate] = {}
+
+    async def join(
+        self, act: Act, who: str, halt: asyncio.Event, window_ms: int
+    ) -> Phenomenon | None:
+        """Войти в общее настоящее вместе со всеми участниками акта.
+
+        ``None`` означает, что общего настоящего не случилось. Никто из
+        участников тогда не переживает акт в одиночку.
+        """
+        gate = self._gates.setdefault(act.key, _Gate())
+        if not gate.settled.is_set() and not halt.is_set():
+            gate.arrived.add(who)
+            if gate.arrived == act.participants:
+                gate.phenomena = self._manifest(act.participants)
+                gate.settled.set()
+        if not gate.settled.is_set():
+            await wait_first(self._time, window_ms, gate.settled, halt)
+        gate.settled.set()  # отказ или опоздание одного закрывает встречу для всех
+        return gate.phenomena.get(who)
+
+    @abstractmethod
+    def _manifest(self, participants: frozenset[str]) -> Mapping[str, Phenomenon]:
+        """Что именно дано участникам. Извне это не наблюдаемо."""
+
+
+class SynapticRealm(Realm):
+    """Мир романа: одно переживание дано нескольким субъектам."""
+
+    def _manifest(self, participants: frozenset[str]) -> Mapping[str, Phenomenon]:
+        return dict.fromkeys(participants, Phenomenon())
+
+
+class MirrorRealm(Realm):
+    """Мир-двойник: каждому построена идеальная, но отдельная реконструкция."""
+
+    def _manifest(self, participants: frozenset[str]) -> Mapping[str, Phenomenon]:
+        return {who: Phenomenon() for who in participants}
