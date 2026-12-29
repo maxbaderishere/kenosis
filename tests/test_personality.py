@@ -63,8 +63,6 @@ def test_full_memory_needs_a_sacrifice():
 
 @pytest.mark.parametrize("choice", [
     Choice(remember=("ночь/1",)),  # места нет, а забыть нечего не предложено
-    Choice(remember=("ночь/1",), forget=("прежде/0", "прежде/1")),  # забыто больше, чем нужно
-    Choice(forget=("прежде/0",)),
     Choice(remember=("ночь/9",), forget=("прежде/0",)),  # такого на встрече не было
     Choice(remember=("ночь/1",), forget=("ночь/2",)),
     Choice(remember=("ночь/1", "ночь/1"), forget=("прежде/0", "прежде/1")),
@@ -82,6 +80,14 @@ def test_wrong_choice_changes_nothing(choice):
     assert state(who) == before
     # Та же встреча после ошибки остаётся доступной.
     who.after_meeting(night("ночь"), Choice(remember=("ночь/1",), forget=("прежде/0",)))
+
+
+def test_model_decides_how_much_to_forget():
+    who = person(MEMORY_LIMIT)
+    who.after_meeting(night("ночь"), Choice(("ночь/1",), ("прежде/0", "прежде/1", "прежде/2")))
+    assert len(who.memories) == MEMORY_LIMIT - 2
+    who.after_meeting(night("утро"), Choice(forget=tuple(m.key for m in who.memories)))
+    assert who.memories == ()  # забыть можно и всё, даже если нового нет
 
 
 def test_more_than_the_limit_cannot_be_remembered_at_once():

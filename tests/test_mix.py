@@ -29,8 +29,8 @@ def test_council_assigns_mixed_models_and_limits_calls(capsys):
 
     with patch.object(ChatModel, "choose", remember):
         asyncio.run(play_session(Council(), Stage(), 1, True, [], mix=True))
-    assert seen == [m for m in (DEEPSEEK, GEMINI, GPT, DEEPSEEK, GEMINI) for _ in range(3)]
-    assert "всего до 15" in capsys.readouterr().out
+    assert seen == [m for m in (DEEPSEEK, GEMINI, GPT, DEEPSEEK) for _ in range(3)]
+    assert "всего до 12" in capsys.readouterr().out
 
 
 def test_mix_observation_and_override():

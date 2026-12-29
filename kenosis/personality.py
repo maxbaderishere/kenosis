@@ -4,7 +4,7 @@
 описывает, каков персонаж и что для него важно. Два соседних понятия тоже другие: ``Subject.biography``
 хранит все прожитые акты QUALIA, а окно событий голоса — недавнюю ленту сцены.
 
-После встречи модель выбирает, что запомнить, что ради этого забыть и какой приоритет сдвинуть. Она
+После встречи модель сама выбирает, что запомнить, что забыть и какой приоритет сдвинуть. Она
 только называет готовые записи: пересказать их своими словами нельзя. Размер шага, границы и число
 воспоминаний задаёт код. Ни мира, ни моделей этот модуль не знает.
 """
@@ -131,7 +131,7 @@ class Change:
 
     meeting: str
     remembered: tuple[Recollection, ...]
-    forgotten: tuple[Recollection, ...]  # уступило место новому
+    forgotten: tuple[Recollection, ...]  # уступило место новому или больше не нужно
     passed: tuple[Recollection, ...]  # было на встрече, но в память не попало
     shift: Shift | None
     before: Priorities
@@ -208,8 +208,8 @@ class Personality:
         if len(remembered) > MEMORY_LIMIT:
             raise WrongChoice(f"Запомнить можно не больше {MEMORY_LIMIT} событий")
         excess = max(0, len(self._memories) + len(remembered) - MEMORY_LIMIT)
-        if len(forgotten) != excess:
-            raise WrongChoice(f"Нужно забыть ровно столько, сколько не помещается. Сейчас это {excess}")
+        if len(forgotten) < excess:
+            raise WrongChoice(f"Новое не помещается. Нужно забыть не меньше {excess}")
         memories = kept + remembered
         before = self._priorities
         after = before if choice.shift is None else _shifted(before, choice.shift, memories)
