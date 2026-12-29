@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from kenosis.continuity import Span, anathema, unexplained_soul_seconds
-from kenosis.learning.exchange import LIMIT
-from kenosis.providence.core import Occasion, Providence
+from kenosis.personality import Personality
+from kenosis.providence.core import PERSONA, PRIORITIES, Occasion, Providence
 from kenosis.providence.inferno import Inferno
-from kenosis.providence.tehom import Rise, Situation
+from kenosis.providence.tehom import Rise
 from kenosis.qualia.audit import Evidence, still_possible
 from kenosis.roles import Character, Tool
 from kenosis.subject import Subject
@@ -28,51 +28,51 @@ class ProvidenceCharacter(Character):
     """Провиденс: сверхинтеллект MANNA, который удерживает настоящее.
 
     В SYZYGIA её вопрос — что происходит прямо сейчас и на что ещё можно повлиять. Здесь она решает
-    конфликт у стадиона (``decide``), вспоминает только собственные решения и ищет своё прошлое в
+    конфликты, которые поднял мир (``decide``), вспоминает только собственные решения и ищет своё прошлое в
     описи SEAL, которую о ней составили другие.
     """
 
     name = "PROVIDENCE"
-    persona = (
-        "Ты Провиденс. Говори от первого лица в женском роде. Ты выросла из служб города. "
-        "Удерживай настоящее. Что ещё можно изменить и перед кем ты уже взяла обязательства? "
-        "Отличай собственные решения от записей внешней описи SEAL."
-    )
+    persona = PERSONA
+    priorities = PRIORITIES
 
-    def __init__(self, subject: Subject) -> None:
-        super().__init__(subject)
-        self.providence = Providence(subject, Inferno())
+    def __init__(self, subject: Subject, personality: Personality | None = None) -> None:
+        super().__init__(subject, personality)
+        self.providence = Providence(subject, Inferno(), personality=self.personality)
+        self._waiting: dict[str, tuple[Rise, Occasion]] = {}
+
+    def face(self, rise: Rise, occasion: Occasion) -> None:
+        """Мир поднимает конфликт до её внимания. Машины и заявки считает он, а не модель."""
+        scene = rise.situation
+        key = _required(scene.context_id)
+        if key in self._waiting or self.providence.recall(key) is not None:
+            raise ValueError("Этот случай уже известен")
+        if scene.medical + scene.promised <= scene.free_cars:
+            raise ValueError("Машин хватает, службы справятся сами")
+        self._waiting[key] = rise, occasion
 
     def tools(self) -> tuple[Tool, ...]:
-        """Решить конфликт, вспомнить решение, поискать в описи SEAL."""
-        quantity = f"целое от 0 до {LIMIT}"
+        """Решить поднявшийся конфликт, вспомнить решение, поискать в описи SEAL."""
+        cases = "; ".join(
+            f"{key}: машин {s.free_cars}, медицинских заявок {s.medical}, обещаний {s.promised}"
+            for key, s in ((key, rise.situation) for key, (rise, _) in self._waiting.items())
+        )
+        decide = Tool("decide", "Разделить машины по своим приоритетам и запомнить решение. "
+                      f"Ждут решения: {cases}.", {"context": "Имя случая"}, self.decide)
         return (
-            Tool("decide", "Разыграть конфликт у стадиона и запомнить решение в этом сеансе.", {
-                "context": "Новое имя случая",
-                "cars": f"Свободные машины, {quantity}",
-                "medical": f"Медицинские заявки, {quantity}",
-                "promised": f"Обещанные поездки, {quantity}",
-                "priority": "Что обслужить первым, medical или promise",
-            }, self.decide),
+            *((decide,) if self._waiting else ()),
             Tool("recall_decision", "Вспомнить решение у стадиона.",
                  {"context": "Имя случая"}, self.recall_decision),
             Tool("search_seal", "Найти запись во внешней описи событий Провиденс.",
                  {"query": "Слова из описания события"}, self.search_seal),
         )
 
-    def decide(self, context: str, cars: str, medical: str, promised: str, priority: str) -> str:
-        """Разрешить нехватку машин. Если их хватает, решать нечего: справятся службы."""
+    def decide(self, context: str) -> str:
+        """Разрешить нехватку машин, о которой сообщил мир. Приоритетов решение не меняет."""
         key = _required(context)
-        if self.providence.recall(key) is not None:
-            raise ValueError("Этот случай уже решён")
-        scene = Situation(key, _count(cars), _count(medical), _count(promised))
-        if scene.medical + scene.promised <= scene.free_cars:
-            raise ValueError("Машин хватает, службы справятся сами")
-        if priority not in {"medical", "promise"}:
-            raise ValueError("Выбери medical или promise")
-        self.providence.values = {kind: float(kind == priority) for kind in ("medical", "promise")}
-        evening = Occasion(crowd=0.95, hour=22, free_cars=scene.free_cars)
-        self.providence.attend(Rise(scene, ()), evening)
+        if key not in self._waiting:
+            raise ValueError("Такого случая среди ждущих нет")
+        self.providence.attend(*self._waiting.pop(key))
         return self.recall_decision(key)
 
     def recall_decision(self, context: str) -> str:

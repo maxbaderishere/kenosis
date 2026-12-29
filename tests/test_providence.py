@@ -9,6 +9,7 @@ import torch
 from kenosis.ark import Ark, SemanticAccessDenied
 from kenosis.learning.exchange import LIMIT, conflict_sense, fleet_experiment
 from kenosis.learning.sensorium import BODIES, learned_sensoria
+from kenosis.personality import Core, Personality
 from kenosis.providence.cogito import ask_which_agent
 from kenosis.providence.core import Occasion, Providence, promise_cars
 from kenosis.providence.inferno import Circle, Inferno, Op, Request, Reserve, Verdict, Witness
@@ -121,10 +122,33 @@ def test_providence_learns_from_similar_evening_only():
     assert promise_cars(1, 1, passengers=1) == 0
 
 
-def test_her_values_decide_who_waits():
-    keeper = Providence(Subject("P"), Inferno(), values={"medical": 0.2, "promise": 0.9})
-    decision = keeper.attend(Rise(Situation("s", 1, 1, 1), ()), Occasion(1, 22, 1))
-    assert (decision.medical_served, decision.promises_broken) == (0, 0)
+def divided(cars, medical, promised, /, **weights):
+    keeper = Providence(Subject("P"), Inferno(), personality=Personality(Core("P", ""), weights))
+    decision = keeper.attend(Rise(Situation("s", cars, medical, promised), ()), Occasion(1, 22, cars))
+    assert decision.promises_kept + decision.promises_broken == promised
+    return decision.medical_served, decision.promises_kept
+
+
+def test_her_priorities_decide_who_waits():
+    assert divided(1, 1, 1, medical=10, promise=6) == (1, 0)
+    assert divided(1, 1, 1, medical=2, promise=9) == (0, 1)
+    assert divided(1, 1, 1, medical=5, promise=5) == (1, 0)
+
+
+def test_cars_are_divided_in_proportion_to_priorities():
+    assert divided(4, 4, 4, medical=10, promise=6) == (3, 1)
+    assert divided(4, 4, 4, medical=9, promise=6) == (2, 2)  # хватило одного шага
+    assert divided(4, 4, 4, medical=1, promise=20) == (0, 4)
+
+
+def test_unclaimed_share_goes_to_the_other_side():
+    assert divided(4, 4, 1, medical=1, promise=20) == (3, 1)
+    assert divided(4, 1, 4, medical=20, promise=1) == (1, 3)
+
+
+def test_providence_needs_priorities_for_her_conflicts():
+    with pytest.raises(ValueError):
+        Providence(Subject("P"), Inferno(), personality=Personality(Core("P", ""), {"medical": 5}))
 
 
 def test_cogito_authors_grow_with_coupling():

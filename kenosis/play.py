@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import deque
 from collections.abc import Callable, Mapping
 
 from kenosis.errors import NullSpaceError
 from kenosis.llm import ModelError
 from kenosis.matter import Matter, is_deed, thing_name
+from kenosis.personality import Meeting, Recollection
 from kenosis.providers import MIX_SLOTS, PROVIDERS, assigned, configuration, remote
+from kenosis.reflection import reflect
 from kenosis.roles import Action, Brain, Character, Story, Tool
-from kenosis.space import SceneEvent
+from kenosis.space import Access, SceneEvent
 from kenosis.stage import Stage
 from kenosis.world import World
 
@@ -33,7 +36,8 @@ class Player:
     """Участник игры: персонаж, тот, кто за него выбирает, и личная память.
 
     ``history`` хранит последние события и вытесняет старые, ``notes`` живут до конца игры.
-    Остальные участники их не видят.
+    Остальные участники их не видят. ``seen`` хранит всё, что он видел в сцене: из этого после встречи
+    он выберет, что запомнить.
     """
 
     def __init__(self, character: Character, brain: Brain) -> None:
@@ -41,6 +45,7 @@ class Player:
         self.brain = brain
         self.history: deque[str] = deque(maxlen=24)
         self.notes: list[str] = []
+        self.seen: list[tuple[int, str]] = []
 
     def remember(self, text: str) -> str:
         """Сохранить заметку для себя."""
@@ -82,7 +87,9 @@ class Game:
 
     def _receive(self, event: SceneEvent) -> None:
         for who in event.audience:
-            self.players[who].history.append(f"{event.actor or 'Среда'}: {event.description}")
+            line = f"{event.actor or 'Среда'}: {event.description}"
+            self.players[who].history.append(line)
+            self.players[who].seen.append((event.index, line))
         if event.actor and event.event_id.startswith("SAY-"):
             self.stage.speech(event.actor, event.description)
         elif is_deed(event):
@@ -139,7 +146,7 @@ class Game:
             things = "; ".join(f"«{thing_name(o.object_id)}»: {o.state}" for o in self.matter.look_around(who))
             name, args = await player.brain.choose(
                 f"{role}\nПредметы в сцене: {things or 'нет'}.\nОсталось вызовов в этом ходу: {remaining}.",
-                tuple(player.history), [t.schema() for t in tools.values()],
+                (*player.character.personality.lines(), *player.history), [t.schema() for t in tools.values()],
             )
             if name not in tools:
                 raise ModelError(f"{who} выбрал недоступное действие")
@@ -183,6 +190,27 @@ class Game:
             for who in self.story.cast:
                 await self.world.coordinator.leave(self.space.ref, who)
             self.world.directory.close(self.space.ref)
+
+    async def reflect(self, meeting: str) -> None:
+        """После встречи каждый выбирает, что из неё запомнить. Все думают одновременно.
+
+        ``meeting`` — имя встречи, для одной личности оно не повторяется. Итог и всё забытое видит
+        только ведущий. Сбой одной модели не мешает остальным и сообщается после них.
+        """
+        if self.space.access is not Access.CLOSED:
+            raise RuntimeError("Встреча ещё не закончилась")
+
+        async def settle(who: str, player: Player) -> None:
+            events = tuple(Recollection(f"{meeting}/{index}", line) for index, line in player.seen)
+            change = await reflect(player.brain, player.character.personality, Meeting(meeting, events))
+            for line in change.lines() if change else ("выбор не принят, личность прежняя",):
+                self.world.supervisor.remark(self.space.ref, f"{who} / {line}")
+
+        results = await asyncio.gather(
+            *(settle(who, player) for who, player in self.players.items()), return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
 
 
 async def play_session(story: Story, stage: Stage, rounds: int, live: bool,

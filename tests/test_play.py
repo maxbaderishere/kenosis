@@ -38,7 +38,7 @@ def test_private_results_shared_speech_and_changing_tools():
         assert "mark_shore" not in first.requests[3][2]
         assert "SEAL-004" in first.requests[2][1][-1]
         assert "SEAL-004" not in str((lines, second.requests, third.requests))
-        assert "decide" in first.requests[0][2] - second.requests[0][2]
+        assert "recall_decision" in first.requests[0][2] - second.requests[0][2]
         assert "hypotheses" in second.requests[0][2] - third.requests[0][2]
         assert "check_impact" in third.requests[0][2] - first.requests[0][2]
         assert "Привет" in str(second.requests)

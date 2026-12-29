@@ -9,12 +9,21 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from kenosis.ark import Ark
+from kenosis.personality import Core, Personality
 from kenosis.providence.inferno import Inferno, Op, Request, Reserve, Ruling, Verdict, Witness
 from kenosis.providence.seal import SealEntry, SealInventory
 from kenosis.providence.services import SERVICES, Service, ServiceReply
 from kenosis.providence.tehom import Rise, Situation
 from kenosis.subject import Subject
 
+
+PERSONA = (
+    "Ты Провиденс. Говори от первого лица в женском роде. Ты выросла из служб города. "
+    "Удерживай настоящее. Что ещё можно изменить и перед кем ты уже взяла обязательства? "
+    "Отличай собственные решения от записей внешней описи SEAL."
+)
+MEDICAL, PROMISE = "medical", "promise"
+PRIORITIES = {MEDICAL: 10, PROMISE: 6}  # исходные приоритеты, дальше их меняет пережитое
 
 _SERVICES_BY_NAME = {service.name: service for service in SERVICES}
 
@@ -79,11 +88,12 @@ class Providence:
 
     Провиденс — распределённый сверхинтеллект MANNA. Службы города работают без неё, а до внимания
     доходит только то, что они не смогли разрешить. Поднявшийся конфликт (``attend``) она решает по
-    своим ценностям и помнит это решение как собственное (``recall``).
+    своим приоритетам и помнит это решение как собственное (``recall``).
 
     * ``subject`` — тот, кто решает и входит в Нулевое пространство. Ковчег у него один, отдельного
       для Провиденс нет;
-    * ``values`` — что для неё важнее, здоровье или обещание;
+    * ``personality`` — её личность. Приоритеты ``medical`` и ``promise`` делят машины между здоровьем
+      и обещаниями, решение их не меняет;
     * ``seal`` — опись её воспоминаний, составленная инженерами снаружи;
     * INFERNO проверяет её решения до исполнения и останавливает вопрос о себе, когда тот замыкается
       (``trace_author``).
@@ -95,12 +105,14 @@ class Providence:
         inferno: Inferno,
         *,
         seal: SealInventory | None = None,
-        values: Mapping[str, float] | None = None,
+        personality: Personality | None = None,
         reserve_limits: tuple[int, int] = (0, 2),
     ) -> None:
         self.subject = subject
         self.seal = seal or SealInventory.load()
-        self.values = dict(values or {"medical": 1.0, "promise": 0.6})
+        self.personality = personality or Personality(Core("PROVIDENCE", PERSONA), PRIORITIES)
+        if not {MEDICAL, PROMISE} <= self.personality.priorities.keys():
+            raise ValueError(f"Провиденс нужны приоритеты {MEDICAL} и {PROMISE}")
         self._inferno = inferno
         self._reserve_limits = reserve_limits
         self._decisions: dict[str, Decision] = {}
@@ -118,21 +130,27 @@ class Providence:
     # --- решения ---
 
     def attend(self, rise: Rise, occasion: Occasion) -> Decision:
-        """Разрешить конфликт, который службы не смогли уладить сами."""
+        """Разрешить конфликт, который службы не смогли уладить сами.
+
+        Свободные машины делятся пропорционально приоритетам. Половина машины достаётся здоровью.
+        Доля, на которую не хватило заявок, переходит другой стороне.
+        """
         s = rise.situation
-        medical_first = self.values["medical"] >= self.values["promise"]
-        first, second = (s.medical, s.promised) if medical_first else (s.promised, s.medical)
-        served_first = min(first, s.free_cars)
-        served_second = min(second, s.free_cars - served_first)
-        medical, kept = (
-            (served_first, served_second) if medical_first else (served_second, served_first)
-        )
+        health, word = (self.personality.priorities[name] for name in (MEDICAL, PROMISE))
+        total = health + word
+        medical = min(s.medical, (2 * s.free_cars * health + total) // (2 * total))
+        kept = min(s.promised, s.free_cars - medical)
+        medical = min(s.medical, s.free_cars - kept)
+        if health == word:
+            because = "здоровье и обещание одинаково важны"
+        else:
+            because = "здоровье важнее обещания" if health > word else "обещание важнее срочности"
         decision = Decision(
             context_id=s.context_id,
             medical_served=medical,
             promises_kept=kept,
             promises_broken=s.promised - kept,
-            because="здоровье важнее обещания" if medical_first else "обещание важнее срочности",
+            because=because,
         )
         self._decisions[s.context_id] = decision
         self._episodes.store(occasion, s.medical + s.promised - s.free_cars)

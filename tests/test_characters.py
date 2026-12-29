@@ -2,7 +2,10 @@
 
 import pytest
 
-from kenosis.characters import CHARACTERS
+from kenosis.characters import CHARACTERS, ProvidenceCharacter
+from kenosis.personality import Choice, Direction, Meeting, Recollection, Shift
+from kenosis.providence.core import Occasion
+from kenosis.providence.tehom import Rise, Situation
 from kenosis.roles import Tool
 from kenosis.subject import Subject
 
@@ -21,19 +24,59 @@ def test_personal_tools_are_distinct() -> None:
         seen.update(tools)
 
 
+def raised(context: str, cars: int, medical: int, promised: int) -> tuple[Rise, Occasion]:
+    return Rise(Situation(context, cars, medical, promised), ()), Occasion(0.95, 22, cars)
+
+
 def test_providence_decides_and_remembers_only_her_own_cases() -> None:
-    tools = personal("PROVIDENCE")
-    case = dict(context="вечер", cars="1", medical="1", promised="1", priority="medical")
-    result = tools["decide"].call(case)
+    her = ProvidenceCharacter(Subject("PROVIDENCE"))
+    assert "decide" not in {tool.name for tool in her.tools()}  # решать пока нечего
+    her.face(*raised("вечер", 1, 1, 1))
+    tools = {tool.name: tool for tool in her.tools()}
+    assert set(tools["decide"].parameters) == {"context"}  # числа даёт мир
+    assert "машин 1, медицинских заявок 1, обещаний 1" in tools["decide"].description
+    query = {"context": "вечер"}
+    assert "не помню" in tools["recall_decision"].call(query)
+    result = tools["decide"].call(query)
     assert "нарушено 1" in result
     with pytest.raises(ValueError):
-        tools["decide"].call(dict(case, priority="promise"))
-    query = {"context": "вечер"}
+        tools["decide"].call(query)
+    with pytest.raises(ValueError):
+        her.face(*raised("вечер", 1, 1, 1))
     assert tools["recall_decision"].call(query) == result
     assert "не помню" in personal("PROVIDENCE")["recall_decision"].call(query)
-    alternative = tools["decide"].call(dict(case, priority="promise", context="завтра"))
-    assert "нарушено 0" in alternative
     assert "Неизвестно" in tools["search_seal"].call({"query": "четыре звезды"})
+
+
+def test_decision_follows_priorities_and_does_not_rewrite_them() -> None:
+    her = ProvidenceCharacter(Subject("PROVIDENCE"))
+    her.face(*raised("вечер", 4, 4, 4))
+    before = dict(her.personality.priorities)
+    first = her.decide("вечер")
+    assert her.personality.priorities == before
+    night = Meeting("ночь", (Recollection("ночь/1", "Обещание сдержали"),))
+    her.personality.after_meeting(night, Choice(("ночь/1",), shift=Shift("medical", Direction.DOWN, "ночь/1")))
+    her.face(*raised("завтра", 4, 4, 4))
+    assert "нарушено 3" in first and "нарушено 2" in her.decide("завтра")
+
+
+def test_world_raises_only_real_conflicts() -> None:
+    her = ProvidenceCharacter(Subject("PROVIDENCE"))
+    with pytest.raises(ValueError):
+        her.face(*raised("тихо", 3, 1, 2))
+    her.face(*raised("вечер", 1, 1, 1))
+    with pytest.raises(ValueError):
+        her.face(*raised("вечер", 1, 2, 2))
+    with pytest.raises(ValueError):
+        her.decide("другой")
+
+
+def test_personality_belongs_to_the_shell_and_may_outlive_a_scene() -> None:
+    first, second = ProvidenceCharacter(Subject("P")), ProvidenceCharacter(Subject("P"))
+    assert first.personality is not second.personality
+    assert first.personality.core == second.personality.core
+    assert ProvidenceCharacter(Subject("P"), first.personality).personality is first.personality
+    assert first.providence.personality is first.personality
 
 
 def test_lucifer_tests_alternatives_without_proving_identity() -> None:
@@ -65,7 +108,7 @@ def test_gabriel_counts_flashes_and_enoch_compares_intervals() -> None:
 @pytest.mark.parametrize(("role", "tool", "arguments"), [
     ("GABRIEL", "count_flashes", dict(samples="11?01")),
     ("ENOCH", "check_period", dict(first="2", second="5", third="4")),
-    ("PROVIDENCE", "decide", dict(context="x", cars="5", medical="3", promised="3", priority="medical")),
+    ("PROVIDENCE", "recall_decision", dict(context=" ")),
     ("LUCIFER", "hypotheses", dict(duplicate="да", later="?", persists="?", goal="может быть")),
     ("METATRON", "soul_seconds", dict(observers="144", seconds="-1", registered="8700")),
 ])

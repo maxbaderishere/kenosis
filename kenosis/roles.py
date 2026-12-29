@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Protocol
+from typing import ClassVar, Protocol
 
+from kenosis.personality import Core, Personality
 from kenosis.subject import Subject
 
 Action = tuple[str, dict[str, str]]
@@ -69,13 +70,18 @@ class Character(ABC):
 
     ``persona`` читает модель, ``subject`` принадлежит миру. Поэтому сменить модель можно, а
     биография и Ковчег останутся у того же субъекта.
+
+    ``personality`` принадлежит оболочке, а не субъекту. Чтобы персонаж пришёл на новую встречу с
+    прежним опытом, ему передают прежнюю личность. ``priorities`` задаёт приоритеты новой.
     """
 
     name: str
     persona: str
+    priorities: ClassVar[Mapping[str, int]] = {}
 
-    def __init__(self, subject: Subject) -> None:
+    def __init__(self, subject: Subject, personality: Personality | None = None) -> None:
         self.subject = subject
+        self.personality = personality or Personality(Core(self.name, self.persona), self.priorities)
 
     @abstractmethod
     def tools(self) -> tuple[Tool, ...]:
