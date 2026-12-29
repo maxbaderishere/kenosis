@@ -6,7 +6,7 @@ import pytest
 
 from fixtures.stories import Shore
 from kenosis.characters import CHARACTERS
-from kenosis.llm import ModelError
+from kenosis.llm import CallError, ModelError
 from kenosis.personality import MEMORY_LIMIT, Core, Meeting, Personality, Recollection
 from kenosis.play import Game, Script
 from kenosis.reflection import ATTEMPTS, reflect
@@ -53,6 +53,35 @@ def test_mistake_is_explained_and_may_be_corrected():
     assert [len(history) for _, history, _ in mind.requests] == [4, 5, 6]
     assert "Ошибка" in mind.requests[1][1][-1]
     assert [m.key for m in who.memories] == ["давно", "ночь/0"]
+
+
+class Clumsy(Mind):
+    """Сначала отвечает без верного вызова, потом выбирает по списку."""
+
+    def __init__(self, failures, *actions):
+        super().__init__(*actions)
+        self.failures = failures
+
+    async def choose(self, persona, history, tools):
+        if len(self.requests) < self.failures:
+            self.requests.append((persona, history, tools[0]["function"]))
+            raise CallError("маленькая")
+        return await super().choose(persona, history, tools)
+
+
+def test_malformed_call_spends_an_attempt_and_may_be_corrected():
+    who = person(medical=10)
+    mind = Clumsy(ATTEMPTS - 1, ("settle", KEEP))
+    assert asyncio.run(reflect(mind, who, NIGHT)) is not None
+    assert "Ошибка" in mind.requests[1][1][-1] and len(mind.requests) == ATTEMPTS
+    assert [m.key for m in who.memories] == ["давно", "ночь/0"]
+
+
+def test_only_malformed_calls_leave_the_personality_as_it_was():
+    who = person(medical=10)
+    mind = Clumsy(ATTEMPTS)
+    assert asyncio.run(reflect(mind, who, NIGHT)) is None
+    assert len(mind.requests) == ATTEMPTS and [m.key for m in who.memories] == ["давно"]
 
 
 def test_hopeless_model_leaves_the_personality_as_it_was():

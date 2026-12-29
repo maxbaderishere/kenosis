@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from kenosis.llm import CallError
 from kenosis.personality import (
     MEMORY_LIMIT, WEIGHT_MAX, WEIGHT_MIN, WEIGHT_STEP, Change, Choice, Direction, Meeting, Personality,
     Shift,
@@ -21,7 +22,8 @@ _DIRECTIONS = {"up": Direction.UP, "down": Direction.DOWN}
 async def reflect(brain: Brain, personality: Personality, meeting: Meeting) -> Change | None:
     """Дать модели выбрать и применить её выбор. ``None``: верного выбора нет, личность прежняя.
 
-    Об ошибке модель узнаёт и может ответить снова. Сбой самой модели (``ModelError``) не скрывается.
+    Об ошибке модель узнаёт и может ответить снова, в том числе после ответа без верного вызова
+    (``CallError``). Другие сбои модели (``ModelError``) не скрываются.
     """
     personality.expect(meeting)
     memories = personality.memories
@@ -46,7 +48,11 @@ async def reflect(brain: Brain, personality: Personality, meeting: Meeting) -> C
           for number, r in enumerate((*memories, *meeting.events), 1)),
     ]
     for _ in range(ATTEMPTS):
-        name, arguments = await brain.choose(persona, tuple(history), [tool.schema()])
+        try:
+            name, arguments = await brain.choose(persona, tuple(history), [tool.schema()])
+        except CallError as exc:
+            history.append(f"Ошибка: {exc}")
+            continue
         try:
             if name != SETTLE:
                 raise ValueError(f"Сейчас доступно только действие {SETTLE}")
