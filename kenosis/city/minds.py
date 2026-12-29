@@ -287,24 +287,29 @@ class ModelMind:
                 raise ValueError(f"Обещание бывает таким: {', '.join(kinds)}")
             if view.city is None or place is not None and place not in {t.name for t in view.city.territories}:
                 raise ValueError("Такой территории нет")
-            if to.strip().upper() not in view.present:
-                raise ValueError(f"Рядом только {', '.join(view.present)}")
+            if to.strip().upper() not in fractions:
+                raise ValueError(f"Рядом только {', '.join(fractions)}")
             return keep(Said(text, Promise(self._who, to.strip().upper(), kinds[pledge.strip()], place)))
 
+        def reach(to: str, service: str, text: str) -> str:
+            whom = to.strip().upper()
+            if whom not in fractions:
+                raise ValueError(f"Рядом только {', '.join(fractions) or 'никого'}")
+            return keep(Said(text, reach=Reach(whom, service.strip())))
+
+        fractions = [name for name in view.present if name in CITY and name != self._who]
         tools = [Tool("speak", "Сказать всем одну реплику. Обещанием она не считается.",
                       {"text": "Одна или две короткие фразы"}, lambda text: keep(Said(text)))]
         if view.city is None:
             services = "; ".join(f"{s.priority} — {s.title}" for s in SERVICES[self._who])
             tools.insert(0, Tool("reach", f"Обратиться к одному из участников. Твои сервисы: {services}.",
-                                 {"to": f"К кому: {', '.join(n for n in view.present if n in CITY)}",
-                                  "service": "Имя сервиса", "text": "Что ты скажешь"},
-                                 lambda to, service, text: keep(Said(text, reach=Reach(to.strip().upper(),
-                                                                                       service.strip())))))
+                                 {"to": f"К кому: {', '.join(fractions)}", "service": "Имя сервиса",
+                                  "text": "Одна или две короткие фразы"}, reach))
         elif view.may_promise:
             tools.insert(0, Tool("promise", "Дать одно обещание на завтра. Только так оно и даётся: слова в speak мир "
                                  "не проверяет, а это обещание сверит с твоей заявкой.",
                                  {"text": "Одна или две короткие фразы вслух",
-                                  "to": f"Кому: {', '.join(n for n in view.present if n in CITY and n != self._who)}",
+                                  "to": f"Кому: {', '.join(fractions)}",
                                   "pledge": "помочь — помочь ему на территории, заняться — самому заняться "
                                             "территорией, воздержаться — не осваивать новое",
                                   "territory": f"Название территории, для «воздержаться» {NOTHING}"}, promise))

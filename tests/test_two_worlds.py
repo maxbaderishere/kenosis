@@ -286,6 +286,13 @@ def test_model_learns_where_its_services_work_and_what_was_wasted():
     assert any("Вчера без дела пропало" in line for line in second_morning)
 
 
+def test_reaching_someone_absent_is_explained_not_fatal():
+    his = Brain({"reach": [{"to": "LUCIFER", "service": "love", "text": "Где ты?"}]})
+    worlds = lived(days=1, minds={"ENOCH": RuleMind("ENOCH"), METATRON: ModelMind(METATRON, his)})
+    assert not any(line.reach for line in worlds.nights[0].lines)
+    assert any("Рядом только ENOCH" in history[-1] for _, history, _ in his.requests)
+
+
 # --- запуск ---
 
 

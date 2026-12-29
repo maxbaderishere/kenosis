@@ -186,3 +186,30 @@ def test_personality_reaches_the_brain_in_play():
         assert "medical" not in str(minds["LUCIFER"].requests)
 
     asyncio.run(play())
+
+
+@pytest.mark.parametrize("answer", [
+    dict(remember="-2, -3", forget="нет", priority="medical", direction="up", because="-3"),
+    dict(remember="2,3", forget="", priority="medical", direction="up", because="3"),
+    dict(remember="1,2,3,3", forget="нет", priority="medical", direction="up", because="1"),  # первое он и так помнит
+    dict(remember="3,2", forget="2", priority="medical", direction="up", because="3"),  # второе и так не сохранится
+])
+def test_harmless_habits_of_small_models_are_not_mistakes(answer):
+    who = person(medical=10)
+    assert asyncio.run(reflect(Mind(("settle", answer)), who, NIGHT)) is not None
+    assert len(who.memories) == (2 if answer["forget"] == "2" else 3) and who.priorities["medical"] == 11
+
+
+def test_reason_without_a_priority_shifts_nothing():
+    who = person(medical=10)
+    change = asyncio.run(reflect(Mind(("settle", dict(KEEP, because="2"))), who, NIGHT))
+    assert change is not None and change.shift is None
+
+
+def test_limits_are_named_before_the_choice_and_not_after_a_mistake():
+    mind = Mind(("settle", KEEP))
+    asyncio.run(reflect(mind, person(medical=10), NIGHT))
+    fields = mind.requests[0][2]["parameters"]["properties"]
+    assert f"не больше {MEMORY_LIMIT}" in fields["remember"]["description"]
+    assert "свободно мест 6" in fields["forget"]["description"]
+    assert "останется" in fields["because"]["description"]
