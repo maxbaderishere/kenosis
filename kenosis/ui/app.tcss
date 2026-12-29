@@ -73,7 +73,9 @@ Screen.-narrow #library { width: 22; }
 #workshop { width: 1fr; height: 1fr; }
 #plan-bar { height: 1; margin: 0 1 1 1; }
 #plan-bar Label { color: $quiet; margin: 0 1 0 0; }
-#voices { width: 1fr; }
+#voices, #model { width: 1fr; }
+#model, #plan-no-limit { display: none; }
+#plan-common #plan-no-limit { width: 1fr; }
 #plan-bar Button { margin: 0 0 0 1; }
 #plan-run { background: $signal; color: $ground; text-style: bold; }
 #plan-run:hover, #plan-run:focus { background: $ink; }

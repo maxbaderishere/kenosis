@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from textual import on
@@ -11,9 +12,11 @@ from textual.message import Message
 from textual.widgets import Button, Checkbox, Input, Label, OptionList, Select, Static, TextArea
 from textual.widgets.option_list import Option
 
+from kenosis.llm import ModelError
 from kenosis.observe.casting import Voices
 from kenosis.observe.depth import MEANING
 from kenosis.observe.plan import Cue, Part, Plan, PlanError, PlanStore, Thing
+from kenosis.ollama import OLLAMA_MODELS, installed
 from kenosis.qualia.terms import QLevel
 from kenosis.ui.rows import Column, Rows
 
@@ -24,10 +27,11 @@ class PlanEditor(Horizontal):
     """Поля хранят черновик. Сценарием он становится только после проверки в ``Plan``."""
 
     class Launch(Message):
-        def __init__(self, plan: Plan, voices: Voices) -> None:
+        def __init__(self, plan: Plan, voices: Voices, model: str = "") -> None:
             super().__init__()
             self.plan = plan
             self.voices = voices
+            self.model = model  # только для Ollama. Пусто: модель по умолчанию
 
     def __init__(self, store: PlanStore) -> None:
         super().__init__(id="editor")
@@ -50,6 +54,7 @@ class PlanEditor(Horizontal):
             yield Label("Голоса")
             yield Select([(v.value, v) for v in Voices], value=Voices.LOCAL, allow_blank=False,
                          compact=True, id="voices")  # fmt: skip
+            yield Select[str]([], prompt="Модель по умолчанию", compact=True, id="model")
             yield Button("Сохранить", id="plan-save", compact=True, tooltip="Ctrl+S")
             yield Button("▶ Запустить", id="plan-run", compact=True, tooltip="F5")
         with Horizontal(id="plan-confirm"):
@@ -83,6 +88,7 @@ class PlanEditor(Horizontal):
                             yield Label("Запросов на голос")
                             yield Input(id="plan-limit", compact=True, restrict=r"[0-9]*", max_length=4,
                                         placeholder="По режиму голосов")
+                            yield Label("Без предела", id="plan-no-limit")
                         yield Checkbox("Разрешить объяснение Ковчега", id="plan-ark", compact=True,
                                        tooltip="Каждый участник может один раз попытаться объяснить свой Ковчег")
 
@@ -142,7 +148,7 @@ class PlanEditor(Horizontal):
             self._say(str(error), wrong=True)
         else:
             self._say("")
-            self.post_message(self.Launch(plan, Voices(str(self.query_one("#voices", Select).value))))
+            self.post_message(self.Launch(plan, self._voices, self._model))
 
     def save(self) -> None:
         try:
@@ -155,6 +161,43 @@ class PlanEditor(Horizontal):
         self._initial = self._snapshot()
         self.refresh_library()
         self._say(f"Сохранено в {self._opened}")
+
+    # --- голоса ---
+
+    @property
+    def _voices(self) -> Voices:
+        return Voices(str(self.query_one("#voices", Select).value))
+
+    @property
+    def _model(self) -> str:
+        chosen = self.query_one("#model", Select)
+        return "" if self._voices is not Voices.OLLAMA or chosen.is_blank() else str(chosen.value)
+
+    @on(Select.Changed, "#voices")
+    def _voices_changed(self) -> None:
+        """Модель выбирают только для Ollama, и предела запросов у неё нет."""
+        own = self._voices is Voices.OLLAMA
+        if own or self.query_one("#model").display:
+            self._say("")  # прежняя ошибка Ollama больше не относится к делу
+        self.query_one("#model").display = self.query_one("#plan-no-limit").display = own
+        self.query_one("#plan-limit").display = not own
+        if own:
+            self.run_worker(self._find_models(), group="models", exclusive=True)
+
+    async def _find_models(self) -> None:
+        """Список читается при каждом выборе Ollama: модель могли скачать только что."""
+        try:
+            found = await asyncio.to_thread(installed)
+        except ModelError as error:
+            self._say(str(error), wrong=True)
+            return
+        models, before = self.query_one("#model", Select), self._model
+        models.set_options((f"{name}, {size / 1e9:.1f} ГБ", name) for name, size in found.items())
+        if not found:
+            self._say(f"В Ollama нет моделей. Скачайте: ollama pull {OLLAMA_MODELS['QWEN']}", wrong=True)
+            return
+        wanted = (before, *OLLAMA_MODELS.values(), *found)
+        models.value = next(name for name in wanted if name in found)
 
     # --- окно ---
 

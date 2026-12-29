@@ -292,7 +292,7 @@ class KenosisApp(App[None]):
             self._set_live(True)
             self.action_session()
             try:
-                await simulate(stage, launch.plan, launch.voices, ask=lines.get)
+                await simulate(stage, launch.plan, launch.voices, ask=lines.get, model=launch.model)
             except ValueError as error:  # например, не задан ключ провайдера
                 stage.log("ERROR", str(error))
                 self.warn(str(error))

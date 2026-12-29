@@ -19,6 +19,8 @@ from kenosis.qualia.terms import QLevel
 from kenosis.stage import Stage
 from kenosis.terminal import Ask, keyboard
 
+MOST_ROUNDS = 10
+
 
 async def observe_session(stage: Stage, voices: Voices = Voices.LOCAL, *, ark: bool = False,
                           rounds: int | None = None, ask: Ask = keyboard,
@@ -31,37 +33,42 @@ async def observe_session(stage: Stage, voices: Voices = Voices.LOCAL, *, ark: b
 
 
 async def simulate(stage: Stage, plan: Plan, voices: Voices = Voices.LOCAL, *,
-                   rounds: int | None = None, ask: Ask = keyboard, brains: Sequence[str] = ()) -> bool:
-    """Провести сеанс по сценарию. С ``rounds`` ведущего нет, беседа заканчивается сама."""
-    pace, ark = PACES[voices], plan.ark
-    if plan.limit is not None:
+                   rounds: int | None = None, ask: Ask = keyboard, brains: Sequence[str] = (),
+                   model: str = "") -> bool:
+    """Провести сеанс по сценарию. С ``rounds`` ведущего нет, беседа заканчивается сама.
+
+    Пределы берегут платные запросы, поэтому к Ollama они не относятся.
+    """
+    pace, ark, free = PACES[voices], plan.ark, voices is Voices.OLLAMA
+    if plan.limit is not None and not free:
         pace = replace(pace, limit=plan.limit)
     if rounds is not None:
-        if pace.endless:
+        if voices is Voices.ENDLESS:
             raise ValueError("Бесконечный диалог не делится на раунды, уберите --rounds")
-        if not 1 <= rounds <= 10:
-            raise ValueError("Число раундов должно быть от 1 до 10")
+        if rounds < 1 or rounds > MOST_ROUNDS and not free:
+            raise ValueError(f"Число раундов должно быть от 1 до {MOST_ROUNDS}, больше можно только с Ollama")
         if plan.cues:
             raise ValueError("События по времени приходят только в сеансе с ведущим, уберите --rounds")
-        pace = replace(pace, limit=rounds)
+        pace = replace(pace, limit=rounds, endless=False)
     cast = plan.names
-    casting, slots = Casting(voices, ark=ark), assigned(brains, cast)
+    casting, slots = Casting(voices, ark=ark, model=model), assigned(brains, cast)
     models = [casting.voice(name, slots.get(name, "")) for name in cast]
     if voices is Voices.LOCAL:
         stage.note("Локальная демонстрация по правилам, без LLM.")
     else:
-        for name, model in zip(cast, models, strict=True):
-            stage.note(f"{name}: {voiced_by(model)}.")
-        stage.note(_budget(models, pace.limit))
+        for name, voice in zip(cast, models, strict=True):
+            stage.note(f"{name}: {voiced_by(voice)}.")
+        stage.note("Модели работают через Ollama. Запросы бесплатны и без предела, события не уходят в сеть."
+                   if free else _budget(models, pace.limit))
     stage.note("Готовлю органы чувств и LCP. Для новых имён это занимает несколько секунд.")
     sensoria = {name: await asyncio.to_thread(learned_sensorium, name) for name in cast}
 
     async def recruit(name: str, slot: str) -> tuple[Model, Sensorium]:
-        model = casting.voice(name, slot.upper())
+        newcomer = casting.voice(name, slot.upper())
         if voices is not Voices.LOCAL:
             limit = "Без предела запросов" if pace.limit is None else f"До {pace.limit} запросов"
-            stage.note(f"{name}: {voiced_by(model)}. {limit}.")
-        return model, await asyncio.to_thread(learned_sensorium, name)
+            stage.note(f"{name}: {voiced_by(newcomer)}. {limit}.")
+        return newcomer, await asyncio.to_thread(learned_sensorium, name)
 
     stage.scene(plan.title)
     session = Observation(stage, models, names=cast, sensoria=sensoria, recruit=recruit, ark=ark,

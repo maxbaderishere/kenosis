@@ -72,7 +72,12 @@ def _parser() -> argparse.ArgumentParser:
 
 def _voice_options(observe: argparse.ArgumentParser) -> None:
     observe.add_argument("--brain", action="append", default=[], metavar="ИМЯ=СЛОТ",
-                         help="с --live назначить A, B, DEEPSEEK, GEMINI, GPT или LOCAL без запросов")
+                         help="с --live назначить A, B, DEEPSEEK, GEMINI, GPT, с --ollama QWEN или GEMMA, "
+                              "LOCAL — без запросов")
+    observe.add_argument("--ollama", action="store_true",
+                         help="модели на этом компьютере через Ollama, бесплатно и без предела запросов")
+    observe.add_argument("--model", default="", metavar="МОДЕЛЬ",
+                         help="с --ollama: какая скачанная модель говорит за всех, имена покажет ollama list")
     observe.add_argument("--live", action="store_true", help="отправлять события в API вместо локальной демонстрации")
     observe.add_argument("--mix", action="store_true",
                          help="с --live чередовать DeepSeek, Gemini и GPT через OpenRouter (платно)")
@@ -80,8 +85,8 @@ def _voice_options(observe: argparse.ArgumentParser) -> None:
                          help="с --live использовать платный Claude Sonnet 5.6 для всех голосов")
     observe.add_argument("--endless", action="store_true",
                          help="бесконечный диалог Claude Sonnet 5.6 без предела запросов, платно")
-    observe.add_argument("--rounds", type=int, choices=range(1, 11), metavar="N",
-                         help="без ввода с клавиатуры, по N запросов на голос (1–10)")
+    observe.add_argument("--rounds", type=int, metavar="N",
+                         help="без ввода с клавиатуры, по N запросов на голос (1–10, с --ollama сколько угодно)")
 
 
 # --- команды ---
@@ -114,13 +119,17 @@ def _observe(args: argparse.Namespace, stage: Stage) -> int:
 
     if args.plan is not None and (args.names or args.level is not None):
         raise UsageError("Состав и --level задаёт сам сценарий, уберите их")
+    if args.ollama and (args.live or args.mix or args.sonnet or args.endless):
+        raise UsageError("--ollama несовместим с --live, --mix, --sonnet и --endless")
+    if args.model and not args.ollama:
+        raise UsageError("Для --model нужен --ollama")
     if args.mix and (args.sonnet or args.endless):
         raise UsageError("--mix несовместим с --sonnet и --endless")
     if args.mix and not args.live:
         raise UsageError("Для платного режима --mix нужен --live")
     if args.sonnet and not args.live:
         raise UsageError("Для платного режима --sonnet нужен --live")
-    voices = (Voices.ENDLESS if args.endless else Voices.SONNET if args.sonnet
+    voices = (Voices.OLLAMA if args.ollama else Voices.ENDLESS if args.endless else Voices.SONNET if args.sonnet
               else Voices.MIX if args.mix else Voices.LIVE if args.live else Voices.LOCAL)
     try:
         if args.plan is not None:
@@ -134,7 +143,8 @@ def _observe(args: argparse.Namespace, stage: Stage) -> int:
                 raise UsageError("Укажите имена участников или --plan ФАЙЛ")
             plan = Plan(parts=tuple(Part(name) for name in distinct(args.names)),
                         ceiling=1 if args.level is None else args.level)
-        done = asyncio.run(simulate(stage, plan, voices, rounds=args.rounds, brains=args.brain))
+        done = asyncio.run(simulate(stage, plan, voices, rounds=args.rounds, brains=args.brain,
+                                    model=args.model))
     except ValueError as error:
         raise UsageError(str(error)) from error
     return 0 if done else 1

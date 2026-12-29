@@ -10,6 +10,7 @@ from textual.widgets import Button, Digits, Input, OptionList, RichLog, Select, 
 
 from kenosis.app import IDLE, KenosisApp
 from kenosis.cli import main
+from kenosis.llm import ModelError
 from kenosis.observe.casting import Voices
 from kenosis.observe.plan import Cue, Part, Plan, PlanStore, Thing
 from kenosis.ui.console import CommandMenu
@@ -236,6 +237,55 @@ def test_missing_key_is_reported_and_the_window_stays(use, tmp_path, monkeypatch
         app.query_one("#voices", Select).value = Voices.LOCAL
         await pilot.pause()
         await launch(app, pilot)
+
+    use(play)
+
+
+def test_ollama_offers_installed_models_and_has_no_limit(use, monkeypatch):
+    found = {"other:1b": 10**9, "qwen3.5:4b": 3_300_000_000}
+    monkeypatch.setattr("kenosis.ui.editor.installed", lambda: found)
+    runs = []
+
+    async def record(stage, plan, voices, *, ask, model):
+        runs.append((voices, model))
+
+    monkeypatch.setattr("kenosis.app.simulate", record)
+
+    async def play(app, pilot):
+        voices, model = app.query_one("#voices", Select), app.query_one("#model", Select)
+        limit = app.query_one("#plan-limit", Input)
+        assert not model.display and limit.display
+        voices.value = Voices.OLLAMA
+        await until(pilot, lambda: not model.is_blank())
+        assert model.display and model.value == "qwen3.5:4b" and not limit.display
+        assert app.query_one("#plan-no-limit").display
+        model.value = "other:1b"
+        await pilot.pause()
+        app.query_one(PlanEditor).launch()
+        await until(pilot, lambda: len(runs) == 1)
+        voices.value = Voices.LOCAL
+        await until(pilot, lambda: not model.display and limit.display)
+        app.query_one(PlanEditor).launch()
+        await until(pilot, lambda: len(runs) == 2)
+        assert runs == [(Voices.OLLAMA, "other:1b"), (Voices.LOCAL, "")]
+
+    use(play)
+
+
+def test_ollama_problems_are_explained_before_the_launch(use, monkeypatch):
+    def refuse():
+        raise ModelError("Нет связи с Ollama")
+
+    async def play(app, pilot):
+        voices = app.query_one("#voices", Select)
+        monkeypatch.setattr("kenosis.ui.editor.installed", refuse)
+        voices.value = Voices.OLLAMA
+        await until(pilot, lambda: "Нет связи с Ollama" in message(app))
+        voices.value = Voices.LOCAL
+        await until(pilot, lambda: not message(app))
+        monkeypatch.setattr("kenosis.ui.editor.installed", dict)
+        voices.value = Voices.OLLAMA
+        await until(pilot, lambda: "ollama pull" in message(app))
 
     use(play)
 

@@ -65,6 +65,24 @@ def null_space_rules() -> str:
     return text[text.index("## "):].strip()
 
 
+def _voice_rules() -> str:
+    return f"{_INSTRUCTIONS}\n\n{null_space_rules()}"
+
+
+def voice_messages(history: tuple[str, ...]) -> list[dict[str, str]]:
+    """Запрос за репликой: постоянные правила и события, доступные голосу."""
+    return [{"role": "system", "content": _voice_rules()},
+            {"role": "user", "content": json.dumps(history, ensure_ascii=False)}]
+
+
+def spoken(content: object, model: str) -> str | None:
+    """Реплика одной строкой. ``None``: модель решила промолчать."""
+    if not isinstance(content, str) or not content.strip():
+        raise ModelError(f"Модель {model} не вернула текст", transient=True, code="EMPTY RESPONSE")
+    line = " ".join(content.split())
+    return None if line == "[SILENCE]" else line
+
+
 @dataclass(frozen=True, slots=True)
 class ChatModel:
     """Chat Completions по HTTPS. Например, base_url='https://api.groq.com/openai/v1'.
@@ -89,12 +107,8 @@ class ChatModel:
         return await asyncio.to_thread(self._request, history)
 
     def _request(self, history: tuple[str, ...]) -> str | None:
-        message = self._completion(f"{_INSTRUCTIONS}\n\n{null_space_rules()}", history, constant=True)
-        content = message.get("content")
-        if not isinstance(content, str) or not content.strip():
-            raise ModelError(f"Модель {self.model} не вернула текст", transient=True, code="EMPTY RESPONSE")
-        line = " ".join(content.split())
-        return None if line == "[SILENCE]" else line
+        message = self._completion(_voice_rules(), history, constant=True)
+        return spoken(message.get("content"), self.model)
 
     async def choose(self, persona: str, history: tuple[str, ...],
                      tools: list[dict[str, object]]) -> tuple[str, dict[str, str]]:
