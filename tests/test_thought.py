@@ -171,6 +171,18 @@ def test_different_interests_give_more_time_before_unity():
     assert before_unity(dict(love=10, suffering=10)) > before_unity(dict(medical=10, promise=6)) >= 3
 
 
+@pytest.mark.parametrize("count", [2, 3, 4])
+def test_anyone_with_a_common_past_may_reach_unity_whatever_they_care_about(count):
+    people = {name: person(name, SHORE, LIGHT, **{name: 20}) for name in NAMES[:count]}
+    assert not talk(people, *rounds(people, SHORE.text, 12))[0].separable
+
+
+def test_equal_priorities_without_a_common_past_never_reach_unity():
+    people = {name: person(name, Recollection(name, SHORE.text), love=10) for name in NAMES[:2]}
+    thought, margins = talk(people, *rounds(people, SHORE.text, 12))
+    assert thought.separable and min(margins) > VEIL_HOLDS_ABOVE
+
+
 @pytest.mark.parametrize("count", [2, 3, 5, 12])
 def test_overwhelmed_people_lose_authorship_whoever_they_are(count):
     async def scene(people):
