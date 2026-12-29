@@ -53,11 +53,30 @@ async def stadium(stage: Stage) -> None:
 
     for day in (1, 2):
         stage.scene(f"Вечер {day}")
-        evening = Occasion(crowd=0.95, hour=22, free_cars=1)
+        # Две машины на подходе. До закрытия выезда со стадиона осталось десять минут.
+        hermes = providence.request_service("HERMES", [(3, 30, 10), (8, 40, 10)])
+        evening = Occasion(crowd=0.95, hour=22, free_cars=int(hermes.value))
         reserve, ruling = providence.set_aside(evening)
-        promised = promise_cars(evening.free_cars, reserve, passengers=1)
-        stage.note(f"Резерв до первых заявок: {reserve} (INFERNO: {ruling}). HERMES обещал машин: {promised}.")
-        here = Situation(f"stadium/{day}", 1, medical=1, promised=promised)
+        bookings = promise_cars(evening.free_cars, reserve, passengers=1)
+        chronos = providence.request_service("CHRONOS", [(0, 25)] * bookings)
+        raphael = providence.request_service("RAPHAEL", [(2, 1), (1, 2)])
+        replies = [hermes, raphael, chronos]
+        if day == 1:
+            replies.extend([
+                providence.request_service("SOPHIA", [(75, 1), (90, 2), (80, 1)]),
+                providence.request_service("DEMETER", [(40, 15, 60), (30, 8, 25)]),
+                providence.request_service("VESTA", [(4, 2), (2, 4), (5, 3)]),
+                providence.request_service("THEMIS", [(100, 1), (140, 3), (200, 1)]),
+                providence.request_service("EROS", [(5, 4), (2, 1), (3, 5)]),
+            ])
+        stage.rows([
+            ("Служба", "Показатель", "Ответ"),
+            *((reply.name, reply.metric, f"{reply.value:.4g}") for reply in replies),
+        ])
+        stage.note(f"Резерв до первых заявок: {reserve} (INFERNO: {ruling}). HERMES обещал машин: {bookings}.")
+        here = Situation(
+            f"stadium/{day}", evening.free_cars, medical=int(raphael.value), promised=int(chronos.value)
+        )
         rain = Situation(f"rain/{day}", 4, medical=1, promised=3)
         city = []
         for i in range(2_000):

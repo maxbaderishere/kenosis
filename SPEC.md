@@ -350,7 +350,7 @@ INFERNO совпадает с разделом 12 досье, это прове�
 
 **Провиденс**
 
-- Из восьми служб действуют HERMES, RAPHAEL и CHRONOS. Остальные только названы.
+- Все восемь служб рассчитывают ответы на NumPy. В конфликте у стадиона участвуют HERMES, RAPHAEL и CHRONOS.
 - `SemanticPacket` описывает поднявшийся конфликт. Срок жизни `ttl_ms` нигде не применяется.
 - PURGATORIUM и TEHOM не подключены к `Providence`: их соединяют сценарии.
 - В обычной консоли реплики Провиденс заданы заранее. Эксперимент с LLM вынесен в `observe`.
@@ -475,7 +475,7 @@ class Model(Protocol):
 | 6. Учёт, время, утраты | `registry.py`, `qualia/audit.py`, `continuity.py` | Исполнения переноса и разделения |
 | 7. Завеса, OIP | `parokhet.py` | Шкал QUALIA и SYNAPSIS I–VI: они теоретические |
 | 8. RAKIA | `rakia.py` | GNOSIS |
-| 9. Цивилизация | `providence/` | Пять служб, интерфейсы Personal, Administrative, ASCENDANT, GENESIS |
+| 9. Цивилизация | `providence/` | Интерфейсы Personal, Administrative, ASCENDANT, GENESIS |
 | 10. INFERNO, сбои QX | `inferno.py`, `qualia/incidents.py` | Автоматического распознавания десяти кодов |
 | 11. Словарь | `lexicon.py`, `data/lexicon.json` | |
 | 13. Журнал | `null_journal.py`, `terminal.py` | Писался параллельной сессией, построчно с §13 не сверялся |

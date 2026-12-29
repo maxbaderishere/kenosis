@@ -6,30 +6,17 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from kenosis.ark import Ark
 from kenosis.providence.inferno import Inferno, Op, Request, Reserve, Ruling, Verdict, Witness
 from kenosis.providence.seal import SealEntry, SealInventory
+from kenosis.providence.services import SERVICES, Service, ServiceReply
 from kenosis.providence.tehom import Rise, Situation
 from kenosis.subject import Subject
 
 
-@dataclass(frozen=True, slots=True)
-class Service:
-    name: str
-    domain: str
-
-
-SERVICES = (
-    Service("SOPHIA", "Образование"),
-    Service("RAPHAEL", "Медицина"),
-    Service("HERMES", "Логистика"),
-    Service("DEMETER", "Продовольствие"),
-    Service("VESTA", "Жильё"),
-    Service("THEMIS", "Разрешение споров"),
-    Service("EROS", "Отношения"),
-    Service("CHRONOS", "Распределение времени"),
-)
+_SERVICES_BY_NAME = {service.name: service for service in SERVICES}
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +88,9 @@ class Providence:
     def ark(self) -> Ark:
         """Ковчег у неё один: тот же, с которым она входит в Нулевое пространство."""
         return self.subject.ark
+
+    def request_service(self, name: str, data: ArrayLike) -> ServiceReply:
+        return _SERVICES_BY_NAME[name].respond(data)
 
     # --- решения ---
 
@@ -174,6 +164,7 @@ __all__ = [
     "Occasion",
     "Providence",
     "Service",
+    "ServiceReply",
     "Situation",
     "promise_cars",
 ]
