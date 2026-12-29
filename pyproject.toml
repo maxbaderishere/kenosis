@@ -7,7 +7,7 @@ name = "kenosis"
 version = "0.1.0"
 description = "Симуляция Провиденс, протокола QUALIA и Нулевых пространств"
 requires-python = ">=3.11"
-dependencies = ["numpy>=2.0", "torch>=2.4"]
+dependencies = ["numpy>=2.0", "torch>=2.4", "python-dotenv>=1.0"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-xdist>=3", "mypy>=1.11"]

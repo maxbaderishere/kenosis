@@ -51,17 +51,21 @@ class ChatModel:
 
     def _request(self, history: tuple[str, ...]) -> str | None:
         url = urlsplit(self.base_url)
-        body = json.dumps({
+        payload: dict[str, object] = {
             "model": self.model,
             "messages": [
                 {"role": "system", "content": _INSTRUCTIONS},
                 {"role": "user", "content": json.dumps(history, ensure_ascii=False)},
             ],
-            "max_completion_tokens": 512,
-        }).encode()
-        headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
+            "max_completion_tokens": 2048,
+        }
+        if url.hostname == "openrouter.ai" and self.model == "openrouter/free":
+            payload["reasoning"] = {"enabled": False}
+        body = json.dumps(payload).encode()
+        headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json",
+                   "User-Agent": "kenosis/0.1"}
         try:
-            with closing(HTTPSConnection(url.netloc, timeout=20)) as conn:
+            with closing(HTTPSConnection(url.netloc, timeout=60)) as conn:
                 conn.request("POST", url.path.rstrip("/") + "/chat/completions", body, headers)
                 response = conn.getresponse()
                 if response.status != 200:

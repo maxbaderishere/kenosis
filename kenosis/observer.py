@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 import os
 from collections import deque
+from collections.abc import Mapping
+
+from dotenv import dotenv_values
 
 from kenosis.console import Ask, _keyboard
 from kenosis.llm import ChatModel, Model, ModelError
@@ -70,11 +73,25 @@ class Demo:
         return None
 
 
-def _remote(slot: str) -> ChatModel:
+_PROVIDERS = {
+    "A": ("https://api.groq.com/openai/v1", "openai/gpt-oss-120b", "GROQ_API_KEY"),
+    "B": ("https://openrouter.ai/api/v1", "openrouter/free", "OPEN_ROUTER_API"),
+}
+
+
+def _remote(slot: str, config: Mapping[str, str]) -> ChatModel:
     prefix = f"KENOSIS_{slot}_"
-    url, model, key = (os.getenv(prefix + field, "").strip() for field in ("URL", "MODEL", "KEY"))
-    if not (url and model and key):
-        raise ValueError(f"Для --live нужны {prefix}URL, {prefix}MODEL и {prefix}KEY")
+    base, default_model, variable = _PROVIDERS[slot]
+    url = config.get(prefix + "URL", base).strip().rstrip("/")
+    model = config.get(prefix + "MODEL", default_model).strip()
+    key = config.get(prefix + "KEY", "").strip()
+    if url != base:
+        if not key or not config.get(prefix + "MODEL", "").strip():
+            raise ValueError(f"Для своего URL задайте {prefix}MODEL и {prefix}KEY")
+    elif not key:
+        key = config.get(variable, "").strip()
+        if not key:
+            raise ValueError(f"Для --live нужен {variable} или {prefix}KEY")
     return ChatModel(url, model, key)
 
 
@@ -99,7 +116,8 @@ class Observation:
         async for event in view:
             memory.append(_line(event))
 
-    async def _voice(self, view: Presence, model: Model, memory: deque[str]) -> None:
+    async def _voice(self, view: Presence, model: Model, memory: deque[str],
+                     barrier: asyncio.Barrier | None = None) -> bool:
         who = view.who
         intro = f"Ты {who}. В Белом океане только Альфа и Бета. У каждого свой Ковчег."
         if self.ark:
@@ -107,13 +125,20 @@ class Observation:
         attempted = False
         calls = 0
         while self.limit is None or calls < self.limit:
+            if calls and barrier is not None:
+                try:
+                    await barrier.wait()
+                except asyncio.BrokenBarrierError:
+                    barrier = None  # Второй голос отключён.
             await asyncio.sleep(self.interval if calls else 0)
             calls += 1
             try:
                 reply = await model.respond((intro, *memory))
             except ModelError as error:
                 self.stage.log("ERROR", f"{who}: {error}. Голос отключён.")
-                return
+                if barrier is not None:
+                    await barrier.abort()
+                return False
             if not reply or not reply.strip():
                 continue
             if self.ark and reply.strip() == "/ark":
@@ -127,15 +152,22 @@ class Observation:
             if text.strip():
                 self.space.say(who, text)
         self.stage.log("INFO", f"{who}: достигнут предел запросов ({calls}).")
+        return True
 
-    async def run(self, ask: Ask) -> None:
-        self.stage.note(HELP)
-        tasks = []
+    async def run(self, ask: Ask | None) -> bool:
+        if ask is None and self.limit is None:
+            raise ValueError("Для автономного запуска нужен предел запросов")
+        listeners = []
+        voices = []
+        barrier = asyncio.Barrier(2) if ask is None else None
         for view, model in zip(self.views, self.models, strict=True):
             memory: deque[str] = deque(maxlen=24)
-            tasks.append(asyncio.create_task(self._listen(view, memory)))
-            tasks.append(asyncio.create_task(self._voice(view, model, memory)))
+            listeners.append(asyncio.create_task(self._listen(view, memory)))
+            voices.append(asyncio.create_task(self._voice(view, model, memory, barrier)))
         try:
+            if ask is None:
+                return all(await asyncio.gather(*voices))
+            self.stage.note(HELP)
             while (raw := await ask()) is not None:
                 line = "".join(c for c in raw if c.isprintable()).strip()
                 if line == "/выход":
@@ -147,7 +179,9 @@ class Observation:
                     self.stage.note(HELP)
                 elif line:
                     self.space.inject(line)
+            return True
         finally:
+            tasks = [*listeners, *voices]
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -155,15 +189,20 @@ class Observation:
                 await self.world.coordinator.leave(self.space.ref, name)
 
 
-async def observe_session(stage: Stage, *, live: bool, ark: bool) -> None:
+async def observe_session(stage: Stage, *, live: bool, ark: bool, rounds: int | None = None) -> bool:
+    if rounds is not None and not 1 <= rounds <= 10:
+        raise ValueError("Число раундов должно быть от 1 до 10")
     models: tuple[Model, Model]
     if live:
-        models = (_remote("A"), _remote("B"))
-        stage.note("API включён. До 10 запросов на каждого субъекта.")
+        values = dotenv_values(".env", encoding="utf-8-sig", interpolate=False)
+        config = {k: v for k, v in values.items() if v is not None}
+        config.update(os.environ)
+        models = (_remote("A", config), _remote("B", config))
+        stage.note(f"API включён. Предел запросов на каждого субъекта — {rounds or 10}.")
     else:
         models = (Demo(True, ark), Demo(False, ark))
         stage.note("Локальная демонстрация по правилам, без LLM.")
     stage.scene("У Завесы" if ark else "Белый океан")
     session = Observation(stage, models, ark=ark, interval=13 if live else 2,
-                          limit=10 if live else None)
-    await session.run(_keyboard)
+                          limit=rounds if rounds is not None else (10 if live else None))
+    return await session.run(_keyboard if rounds is None else None)
