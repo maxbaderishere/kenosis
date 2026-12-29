@@ -11,7 +11,8 @@ from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPException
 
 from kenosis.language import Language
-from kenosis.llm import ModelError, spoken, voice_messages
+from kenosis.llm import CallError, ModelError, allowed_call, choice_rules, spoken, voice_messages
+from kenosis.local import GRAPHICS_CARD
 
 HOST = "127.0.0.1:11434"
 # Каждая модель целиком помещается в видеопамять на 6 ГБ, но обе сразу — нет: смена модели
@@ -23,8 +24,11 @@ CONTEXT = 8192  # своё окно Ollama меньше: начало прави
 OPTIONS: dict[str, float] = {"num_ctx": CONTEXT, "num_predict": 384, "temperature": 0.6,
                              "repeat_penalty": 1.05, "repeat_last_n": 256}
 _LABEL = re.compile(r"\[[A-ZА-ЯЁ][A-ZА-ЯЁ0-9 _-]*\]")  # [QUALIA], [SILENCE] посреди речи
-TIMEOUT = 180  # запрос ждёт и загрузки модели, и очереди за другим голосом
 LIST_TIMEOUT = 5
+# Обязательный вызов функции (tool_choice) Ollama не поддерживает: модель может ответить текстом.
+# Поэтому действия перечислены в инструкции, а форму ответа держит схема в поле format.
+_CALL = ('Вызов инструмента — это один объект JSON {"name": имя, "arguments": аргументы} без другого текста.'
+         " Доступные инструменты:")
 _NO_CONNECTION = "Нет связи с Ollama, проверьте, что она запущена"
 
 
@@ -46,15 +50,40 @@ class OllamaModel:
         return await asyncio.to_thread(self._request, history)
 
     def _request(self, history: tuple[str, ...]) -> str | None:
-        body = json.dumps({
-            "model": self.model,
-            "messages": voice_messages(history, self.language),
-            "stream": False,
-            "think": False,
-            "options": OPTIONS,
-        }).encode()
+        line = spoken(self._chat(voice_messages(history, self.language)), self.model)
+        return " ".join(_LABEL.sub(" ", line).split()) or None if line else None
+
+    async def choose(self, persona: str, history: tuple[str, ...],
+                     tools: list[dict[str, object]]) -> tuple[str, dict[str, str]]:
+        """Выбрать один разрешённый вызов с именованными строковыми аргументами."""
+        functions = [tool["function"] for tool in tools]
+        messages = [
+            {"role": "system", "content": f"{choice_rules(persona)}\n\n{_CALL}\n"
+                                          f"{json.dumps(functions, ensure_ascii=False)}"},
+            {"role": "user", "content": json.dumps(history, ensure_ascii=False)},
+        ]
+        content = await asyncio.to_thread(self._chat, messages, _one_of(tools))
         try:
-            with closing(HTTPConnection(HOST, timeout=TIMEOUT)) as conn:
+            call = json.loads(content) if isinstance(content, str) else None
+        except (ValueError, RecursionError):
+            call = None
+        action = allowed_call(call.get("name"), call.get("arguments"), tools) if isinstance(call, dict) else None
+        if action is None:
+            raise CallError(self.model)
+        return action
+
+    def _chat(self, messages: list[dict[str, str]], schema: dict[str, object] | None = None) -> object:
+        """Текст ответа. ``schema`` не даёт модели отступить от заданной формы JSON."""
+        payload: dict[str, object] = {"model": self.model, "messages": messages, "stream": False,
+                                      "think": False, "options": OPTIONS}
+        if schema is not None:
+            payload["format"] = schema
+        with GRAPHICS_CARD.patience() as timeout:
+            return self._send(json.dumps(payload).encode(), timeout)
+
+    def _send(self, body: bytes, timeout: float) -> object:
+        try:
+            with closing(HTTPConnection(HOST, timeout=timeout)) as conn:
                 conn.request("POST", "/api/chat", body, {"Content-Type": "application/json"})
                 response = conn.getresponse()
                 if response.status == 404:
@@ -63,17 +92,28 @@ class OllamaModel:
                 if response.status != 200:
                     raise ModelError(f"Ollama не запустила {self.model}: HTTP {response.status}",
                                      transient=response.status >= 500, code=f"HTTP {response.status}")
-                content = json.loads(response.read())["message"]["content"]
+                content: object = json.loads(response.read())["message"]["content"]
+                return content
         except TimeoutError as exc:
-            raise ModelError(f"Модель {self.model} не ответила за {TIMEOUT} секунд", transient=True,
+            raise ModelError(f"Модель {self.model} не ответила за {timeout:.0f} секунд", transient=True,
                              code="TIMEOUT") from exc
         except (OSError, HTTPException) as exc:
             raise ModelError(_NO_CONNECTION, transient=True, code="NO CONNECTION") from exc
         except (ValueError, TypeError, KeyError, RecursionError):
             raise ModelError(f"Некорректный ответ модели {self.model}", transient=True,
                              code="INVALID RESPONSE") from None
-        line = spoken(content, self.model)
-        return " ".join(_LABEL.sub(" ", line).split()) or None if line else None
+
+
+def _one_of(tools: list[dict[str, object]]) -> dict[str, object]:
+    """Схема ответа: имя одного из инструментов и аргументы именно к нему."""
+    calls = []
+    for tool in tools:
+        function = tool["function"]
+        assert isinstance(function, dict)
+        calls.append({"type": "object", "additionalProperties": False, "required": ["name", "arguments"],
+                      "properties": {"name": {"const": function["name"]},
+                                     "arguments": function.get("parameters", {"type": "object"})}})
+    return {"anyOf": calls}
 
 
 def installed() -> dict[str, int]:

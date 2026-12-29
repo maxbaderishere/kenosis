@@ -84,7 +84,7 @@ class Casting:
 
 def voiced_by(model: Model) -> str:
     """Кто озвучивает участника, одной строкой для ведущего."""
-    if isinstance(model, OllamaModel):
+    if isinstance(model, OllamaModel) or isinstance(model, ChatModel) and model.local:
         return f"{model.model}, на этом компьютере"
     if not isinstance(model, ChatModel):
         return "локальные правила, без запросов"
