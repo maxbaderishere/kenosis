@@ -364,12 +364,14 @@ class Bond:
 
     async def limit(self, level: QLevel) -> None:
         """Сменить потолок. Согласий это не создаёт, а более глубокую связь закрывает."""
-        runtime, before = bench(level), self.level
+        runtime, before, ceiling = bench(level), self.level, self.ceiling
         await self._world.limit_depth(runtime)
         if self._offer is not None and not self._in_force(self._offer):
             self._offer = None
         if self.level is not before:
             self._tell_all(f"Среда больше не поддерживает {before}. Связь теперь {self.level}.")
+        elif self.ceiling is not ceiling:  # промолчавший голос ждёт события и сам о потолке не узнал бы
+            self._tell_all(f"Потолок связи изменён извне: {self.ceiling}.")
         self._changed()
 
     async def impose(self, level: QLevel) -> None:

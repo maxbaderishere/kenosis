@@ -14,6 +14,7 @@ from kenosis.observe.session import Observation
 from kenosis.play import Game
 from kenosis.qualia.adapter import PlainSensorium
 from kenosis.qualia.terms import QLevel
+from kenosis.space import Access
 from kenosis.stage import Stage
 from fixtures.stories import Shore
 
@@ -62,7 +63,7 @@ def directed(voices, *lines, recruit=None, pace=Pace(1, 50)):
 
 @pytest.mark.parametrize("command", ["/уйти", "/Уйти.", "/выйти", "`/уйти`"])
 def test_voice_leaves_and_is_never_asked_again(command):
-    first, second = Lines(command), Lines()
+    first, second = Lines(command), Lines("Раз", "Два", "Три", "Четыре")
     session, output = rounds(first, second)
     assert len(first.histories) == 1
     assert len(second.histories) == 4  # раунды без ушедшего не остановились
@@ -80,9 +81,9 @@ def test_farewell_is_heard_before_the_departure():
 
 
 def test_plain_words_about_leaving_keep_the_voice():
-    first = Lines("Я хочу уйти. /уйти")
-    rounds(first, Lines())
-    assert len(first.histories) == 4
+    first = Lines("Я хочу уйти. /уйти", "Но пока я здесь")
+    session, _ = rounds(first, Lines())
+    assert "Но пока я здесь" in [event.description for event in session.space.events]
 
 
 def test_departure_ends_the_bond_and_tells_the_others():
@@ -107,9 +108,10 @@ def test_departure_ends_the_bond_and_tells_the_others():
 
 
 def test_departure_works_in_an_isolated_ocean():
-    second = Lines()
-    session, readings, _ = directed((Lines(None, None, None, None, None, None, "/уйти"), second),
-                                    "/телеметрия", "/статус", "/статус")
+    # Реплики держат голос в беседе, пока океан не изолируют на пятой секунде.
+    first = Lines(*map(str, range(7)), "/уйти")
+    session, readings, _ = directed((first, Lines()), "/телеметрия", "/статус", "/статус")
+    assert session.space.access is Access.ISOLATED
     assert [m.present for m in readings[-1].members] == [False, True]
 
 

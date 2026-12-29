@@ -21,9 +21,9 @@ class Pace:
         """Можно ли сделать ещё один запрос."""
         return self.limit is None or calls < self.limit
 
-    def lull(self, silences: int) -> float:
-        """Сколько ещё ждать нового после нескольких молчаний подряд."""
-        return _doubled(self.interval, silences) if self.endless and silences else 0.0
+    def lull(self, silences: int) -> float | None:
+        """Сколько ждать нового после стольких молчаний подряд. ``None``: пока оно не случится."""
+        return _doubled(self.interval, silences) if self.endless else None
 
     def retry(self, failures: int) -> float:
         """Пауза после сбоя с этим номером подряд, считая с единицы."""
@@ -31,28 +31,39 @@ class Pace:
 
 
 class Rounds:
-    """Общие раунды: следующий начинается, когда предыдущий закончили все, кто ещё говорит."""
+    """Общие раунды: следующий начинается, когда предыдущий закончили все, кто ещё говорит.
+
+    Голос, которому нечего добавить, пропускает раунд без запроса. Если раунд пропустили все, нового
+    уже не случится, и беседа окончена.
+    """
 
     def __init__(self, voices: int) -> None:
         self._voices = voices
         self._ready = 0
+        self._active = False  # спрашивал ли кто-нибудь в этом раунде
+        self._over = False
         self._next = asyncio.Event()
 
-    async def wait(self) -> None:
-        """Закончить раунд и дождаться остальных."""
+    async def wait(self, *, asked: bool = True) -> bool:
+        """Закончить раунд и дождаться остальных. ``False``: раунд пропустили все."""
         self._ready += 1
+        self._active |= asked
         start = self._next
         self._advance()
         await start.wait()
+        return not self._over
 
     def leave(self) -> None:
-        """Голос больше не говорит. Остальные его не ждут."""
+        """Голос больше не говорит. Остальные его не ждут, но на последние слова ответить успеют."""
         self._voices -= 1
+        self._active = True
         self._advance()
 
     def _advance(self) -> None:
         if self._ready >= self._voices:
-            start, self._next, self._ready = self._next, asyncio.Event(), 0
+            self._over |= not self._active
+            start, self._next = self._next, asyncio.Event()
+            self._ready, self._active = 0, False
             start.set()
 
 

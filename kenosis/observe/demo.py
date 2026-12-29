@@ -47,17 +47,19 @@ class Demo:
         """Выбрать следующий шаг по истории: ответить, поделиться, углубить связь или промолчать."""
         if history[0].startswith(f"Ты {COMMON}"):
             return self._join(history)
-        return (self._share(history[0]) or self._unseal(history[0]) or self._talk(history)
+        return (self._share(history) or self._unseal(history[0]) or self._talk(history)
                 or self._deepen(history[0]) or self._make())
 
-    def _share(self, intro: str) -> str | None:
+    def _share(self, history: tuple[str, ...]) -> str | None:
         """Разделить что-то на открытой глубине, согласиться на следующую, выйти из Q-5."""
+        intro = history[0]
         level = self._read(intro, "Связь сейчас")
         told = self.shared[level] = self.shared.get(level, 0) + 1
         if level == QLevel.UNITY:
             if told <= len(_UNITED):
                 return _UNITED[told - 1][int(not self.first)]
-            return "/отозвать" if self.first and told > 5 else None
+            answered = any(line.startswith(f"{COMMON}: ") for line in history)
+            return "/отозвать" if self.first and (answered or told > 5) else None
         # Дальше первого общего круга мыслей авторство теряется, и вскрывать Ковчег было бы некому.
         if "/разделить" in intro and told <= (1 if level < QLevel.EMPATHIC or self.ark else 6):
             return "/разделить " + _SHARED[level][int(not self.first)]
