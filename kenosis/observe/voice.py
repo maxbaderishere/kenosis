@@ -41,7 +41,8 @@ class Voice:
     """Голос участника: слушает сцену, думает своей моделью и сам решает, говорить ли.
 
     ``listen`` и ``talk`` — две задачи одного голоса. Пока модель думает, он продолжает слышать
-    остальных. Очереди между голосами нет.
+    остальных. Очереди между голосами нет. Промолчав, голос ждёт нового события и с прежней
+    историей модель не спрашивает.
 
     Память, расход запросов и ступень знания принадлежат голосу, а не океану, и переходят с ним в
     следующий. Решение уйти окончательно до конца сеанса.
@@ -85,9 +86,10 @@ class Voice:
         while self.can_ask:
             if self.calls:
                 self._state = VoiceState.PAUSED
-                if rounds is not None:
-                    await rounds.wait()
-                await self._rest()
+                if not await self._rest(rounds):
+                    self._state = VoiceState.STOPPED
+                    ocean.log.note(f"{self.who.upper()} / Everyone is silent / {self.calls}")
+                    return True
                 if not self.can_ask:  # пока голос ждал, его запрос мог взять общий ответ
                     break
             else:
@@ -150,11 +152,25 @@ class Voice:
         if text := plain(await ocean.act(self.who, reply)):
             ocean.say(self.who, text)
 
-    async def _rest(self) -> None:
+    async def _rest(self, rounds: Rounds | None) -> bool:
+        """Выдержать паузу, а после молчания дождаться нового. ``False``: ждать уже нечего."""
+        if rounds is not None:
+            return await self._pass_rounds(rounds)
         await asyncio.sleep(self._pace.interval)
-        if lull := self._pace.lull(self._silences):
-            with suppress(TimeoutError):  # ничего не случилось: пора заговорить самому
-                await asyncio.wait_for(self.memory.news.wait(), lull)
+        if self._silences:
+            with suppress(TimeoutError):  # endless: ничего не случилось, пора заговорить самому
+                await asyncio.wait_for(self.memory.news.wait(), self._pace.lull(self._silences))
+        return True
+
+    async def _pass_rounds(self, rounds: Rounds) -> bool:
+        """Пропускать раунды, пока сказать нечего. ``False``: раунд пропустили все."""
+        asked = True
+        while await rounds.wait(asked=asked):
+            await asyncio.sleep(self._pace.interval)
+            if not self._silences or self.memory.news.is_set():
+                return True
+            asked = False
+        return False
 
     async def _wait_out(self, ocean: Ocean, error: ModelError) -> None:
         self._failures += 1

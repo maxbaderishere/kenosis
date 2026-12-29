@@ -59,14 +59,14 @@ def test_external_event_during_parallel_dialogue():
     asyncio.run(check())
 
 
-def test_rounds_count_silence_and_leave_space():
+def test_rounds_end_when_everyone_is_silent():
     async def check():
         voices = (AsyncMock(), AsyncMock())
         for voice in voices:
             voice.respond.return_value = None
         session = Observation(Stage(lambda _: None), voices, pace=Pace(0, 3))
         assert await asyncio.wait_for(session.run_rounds(), 2)
-        assert [v.respond.await_count for v in voices] == [3, 3]
+        assert [v.respond.await_count for v in voices] == [1, 1]
         assert not session.space.members
 
     asyncio.run(check())
