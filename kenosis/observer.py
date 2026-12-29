@@ -189,7 +189,10 @@ class Observation:
                 await self.world.coordinator.leave(self.space.ref, name)
 
 
-async def observe_session(stage: Stage, *, live: bool, ark: bool, rounds: int | None = None) -> bool:
+async def observe_session(stage: Stage, *, live: bool, ark: bool, rounds: int | None = None,
+                          sonnet: bool = False) -> bool:
+    if sonnet and not live:
+        raise ValueError("Для платного режима --sonnet нужен --live")
     if rounds is not None and not 1 <= rounds <= 10:
         raise ValueError("Число раундов должно быть от 1 до 10")
     models: tuple[Model, Model]
@@ -197,7 +200,16 @@ async def observe_session(stage: Stage, *, live: bool, ark: bool, rounds: int | 
         values = dotenv_values(".env", encoding="utf-8-sig", interpolate=False)
         config = {k: v for k, v in values.items() if v is not None}
         config.update(os.environ)
-        models = (_remote("A", config), _remote("B", config))
+        if sonnet:
+            url, _, variable = _PROVIDERS["B"]
+            key = config.get(variable, "").strip()
+            if not key:
+                raise ValueError(f"Для --sonnet нужен {variable}")
+            model = "anthropic/claude-sonnet-5.6"
+            models = (ChatModel(url, model, key), ChatModel(url, model, key))
+            stage.note(f"Оба голоса используют {model} через OpenRouter (платно).")
+        else:
+            models = (_remote("A", config), _remote("B", config))
         stage.note(f"API включён. Предел запросов на каждого субъекта — {rounds or 10}.")
     else:
         models = (Demo(True, ark), Demo(False, ark))

@@ -30,6 +30,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     observe = commands.add_parser("observe", parents=[colors], help="наблюдать за двумя субъектами извне")
     observe.add_argument("--ark", action="store_true", help="сценарий «У Завесы»")
     observe.add_argument("--live", action="store_true", help="отправлять события в API вместо локальной демонстрации")
+    observe.add_argument("--sonnet", action="store_true",
+                         help="с --live использовать платный Claude Sonnet 5.6 для обоих голосов")
     observe.add_argument("--rounds", type=int, choices=range(1, 11), metavar="N",
                          help="без ввода с клавиатуры, по N запросов на голос (1–10)")
     lexicon = commands.add_parser("lexicon", parents=[colors], help="словарь Плеромы")
@@ -47,7 +49,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     elif args.command == "observe":
         from kenosis.observer import observe_session
         try:
-            if not asyncio.run(observe_session(stage, live=args.live, ark=args.ark, rounds=args.rounds)):
+            if not asyncio.run(observe_session(stage, live=args.live, ark=args.ark,
+                                               rounds=args.rounds, sonnet=args.sonnet)):
                 return 1
         except ValueError as error:
             parser.error(str(error))

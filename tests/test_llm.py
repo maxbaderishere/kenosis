@@ -20,6 +20,20 @@ def test_live_credentials(tmp_path, monkeypatch):
         assert (b.base_url, b.api_key) == ("https://openrouter.ai/api/v1", "router")
 
 
+def test_sonnet_requires_live_and_uses_only_router(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    stage = Stage(lambda _: None)
+    with pytest.raises(ValueError, match="--live"):
+        asyncio.run(observe_session(stage, live=False, ark=True, sonnet=True))
+    with patch.dict("os.environ", {"OPEN_ROUTER_API": "test"}, clear=True), \
+            patch("kenosis.observer.Observation", autospec=True) as session:
+        asyncio.run(observe_session(stage, live=True, ark=True, rounds=2, sonnet=True))
+        a, b = session.call_args.args[1]
+        assert a is not b
+        assert a == b == ChatModel("https://openrouter.ai/api/v1", "anthropic/claude-sonnet-5.6", "test")
+        assert session.call_args.kwargs["limit"] == 2
+
+
 def test_custom_endpoint_requires_its_own_key():
     config = {"GROQ_API_KEY": "private", "KENOSIS_A_URL": "https://example.org/v1",
               "KENOSIS_A_MODEL": "custom"}

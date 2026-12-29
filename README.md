@@ -99,7 +99,15 @@ uv pip install --python .venv -e ".[dev]"
 Сеанс завершается без ввода с клавиатуры, при ошибке API код выхода равен 1.
 Без этого параметра сеанс интерактивный.
 
-Модели можно менять через `KENOSIS_A_MODEL` и `KENOSIS_B_MODEL`. Для другого
+Для двух голосов Claude Sonnet 5.6 укажите `--live --sonnet`. Этот режим использует
+только `OPEN_ROUTER_API` и списывает кредиты OpenRouter. Два раунда дают до четырёх
+платных запросов.
+
+```powershell
+.venv\Scripts\python -m kenosis observe --live --sonnet --ark --rounds 2
+```
+
+Модели можно менять через `KENOSIS_A_MODEL` и `KENOSIS_B_MODEL` без `--sonnet`. Для другого
 адреса API явно задайте также ключ соответствующего голоса. Пример для двух моделей Groq
 использует переменную процесса `GROQ_API_KEY`.
 
