@@ -28,18 +28,29 @@ COMMON_PRESENT_MS = 1_000
 
 @dataclass(frozen=True, slots=True)
 class Percept:
+    """Ощущение: качество и сила, обычно от 0 до 1. Причины и чужого имени в нём нет."""
+
     channel: str
     intensity: float
 
 
 class Sensorium(Protocol):
-    """Система восприятия субъекта вместе с её переводчиком в формат LCP."""
+    """Система восприятия субъекта вместе с её переводчиком в формат LCP.
+
+    Через этот интерфейс протокол видит любое тело: обученную сеть, человека с нейроинтерфейсом или
+    идеальный переводчик из тестов. Кто за ним стоит, координатор не знает.
+
+    Холод у двух субъектов — разные внутренние состояния, поэтому сравнивать их коды напрямую
+    нельзя. Совместимость каждой пары проверяет калибровка договора.
+    """
 
     def encode(self, percept: Percept) -> Code:
         """Перевести ощущение в LCP. Для незнакомого качества — ``ValueError``."""
         ...
 
-    def reconstruct(self, code: Code) -> Percept: ...
+    def reconstruct(self, code: Code) -> Percept:
+        """Воссоздать ощущение из LCP в собственном восприятии и узнать его."""
+        ...
 
     def neutral(self, channel: str) -> Sequence[Percept]:
         """Нейтральные образцы того же рода для калибровки, вперемешку."""
@@ -52,14 +63,17 @@ class PlainSensorium:
     _channels: list[str] = []  # общий словарь всех экземпляров
 
     def encode(self, percept: Percept) -> Code:
+        """Записать номер качества в общем словаре и силу."""
         if percept.channel not in self._channels:
             self._channels.append(percept.channel)
         return np.array([self._channels.index(percept.channel), percept.intensity], np.float32)
 
     def reconstruct(self, code: Code) -> Percept:
+        """Прочитать качество и силу без потерь."""
         return Percept(self._channels[int(code[0])], round(float(code[1]), 4))
 
     def neutral(self, channel: str) -> Sequence[Percept]:
+        """Два образца того же качества, слабый и сильный."""
         return [Percept(channel, 0.3), Percept(channel, 0.7)]
 
 
@@ -74,7 +88,11 @@ class _Feeling:
 
 @dataclass(frozen=True, slots=True)
 class Sample:
-    """Образец ощущения в пути. Содержимое не попадает ни в журнал, ни в трассировку."""
+    """Образец ощущения в пути. Содержимое не попадает ни в журнал, ни в трассировку.
+
+    ``code`` — представление в формате LCP. Он снят с одного живого ощущения для одного акта и для
+    повтора не хранится.
+    """
 
     code: Code = field(repr=False)
     duration_ms: int
@@ -82,6 +100,21 @@ class Sample:
 
 
 class SubjectAdapter:
+    """Сторона субъекта в протоколе QUALIA.
+
+    Координатор обращается к субъекту только через адаптер. Здесь принимаются решения, которых никто
+    не примет за него: согласиться (``consider``), быть готовым (``ready``), остановиться (``halt``,
+    ``stop``).
+
+    Ощущение попадает сюда двумя путями. ``feel`` проживает его сразу, как личный акт. ``hold``
+    держит его открытым, чтобы прожить один раз вместе с остальными. Разделить можно только то, что
+    длится сейчас.
+
+    Участие в акте идёт в собственной задаче адаптера. Если координатор перестал ждать или
+    перезапустился, начатое не прерывается. Повторная доставка того же ключа возвращает прежний акт:
+    пережить одно событие дважды адаптер не даст, даже если координатор ошибётся (I5).
+    """
+
     def __init__(
         self,
         subject: Subject,
@@ -111,6 +144,7 @@ class SubjectAdapter:
 
     @property
     def who(self) -> str:
+        """Чья это сторона протокола."""
         return self.subject.soul_id
 
     # --- решение субъекта ---
@@ -123,6 +157,7 @@ class SubjectAdapter:
         return Consent(self.who, terms.digest)
 
     async def ready(self, terms: Terms) -> bool:
+        """Готов ли субъект к следующему акту: договор им не остановлен."""
         return not self._halt_of(terms.key).is_set()
 
     # --- собственное ощущение ---
@@ -149,6 +184,7 @@ class SubjectAdapter:
         return key
 
     def holds(self, channel: str) -> bool:
+        """Длится ли это ощущение сейчас."""
         feeling = self._current.get(channel)
         return feeling is not None and (feeling.until is None or self._time.now < feeling.until)
 
@@ -157,6 +193,7 @@ class SubjectAdapter:
         return [f.percept for channel, f in self._current.items() if self.holds(channel)]
 
     def capture(self, channel: str) -> Sample:
+        """Снять образец с живого ощущения. Угасшее завершается ``NothingToShare``."""
         if not self.holds(channel):
             raise NothingToShare(f"{self.who} сейчас не испытывает {channel}", audience=[self.who])
         feeling = self._current[channel]
@@ -194,6 +231,7 @@ class SubjectAdapter:
         return Receipt(self.who, ReceiptStatus.UNKNOWN)
 
     def halt(self, grant: GrantKey) -> None:
+        """Остановить участие в одном договоре. Действует и посреди акта."""
         self._halt_of(grant).set()
 
     def stop(self) -> None:
@@ -255,7 +293,12 @@ class SubjectAdapter:
 
 
 class Link:
-    """Сеть между координатором и адаптером: задержка, обрыв, потеря квитанций."""
+    """Сеть между координатором и адаптером: задержка, обрыв, потеря квитанций.
+
+    Обрыв связи не говорит, был ли акт. Образец мог дойти, а ответ — потеряться, поэтому отсутствие
+    ответа возвращается как ``None``, а не как отказ. ``down`` рвёт связь целиком, ``lose_receipts``
+    теряет только квитанции.
+    """
 
     def __init__(self, adapter: SubjectAdapter, time: WorldTime, latency_ms: int = 20) -> None:
         self.adapter = adapter
@@ -273,12 +316,14 @@ class Link:
         return receipt if await self._travel() and not self.lose_receipts else None
 
     async def status(self, act: ActKey, grant: GrantKey) -> Receipt | None:
+        """Спросить о судьбе акта. ``None``: связи нет, исход остаётся неизвестным."""
         if not await self._travel():
             return None
         receipt = self.adapter.status(act, grant)
         return receipt if await self._travel() else None
 
     async def halt(self, grant: GrantKey) -> None:
+        """Передать остановку. При обрыве она не дойдёт, но субъект может остановиться сам."""
         if await self._travel():
             self.adapter.halt(grant)
 

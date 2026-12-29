@@ -36,10 +36,12 @@ def thing_id(name: str) -> str:
 
 
 def thing_name(object_id: str) -> str:
+    """Имя предмета, каким его видит человек."""
     return object_id.removeprefix(PREFIX).replace("_", " ")
 
 
 def is_thing(object_id: str) -> bool:
+    """Предмет ли это, а не основа сцены вроде воды."""
     return object_id.startswith(PREFIX)
 
 
@@ -72,7 +74,17 @@ def described(name: str, look: str, subjects: Iterable[str] = ()) -> tuple[str, 
 
 
 class Matter:
-    """Предметы одного экземпляра сцены."""
+    """Предметы одного экземпляра сцены и законы, по которым они появляются.
+
+    Участник может создать предмет, изменить любой и развоплотить только свой. После его ухода
+    предмет остаётся. Субъекта, саму среду и содержание Ковчега материализовать нельзя.
+
+    ``look_around`` запоминает версии, которые участник увидел, и дальше он действует, опираясь на
+    них. Если предмет изменил кто-то другой, будет ``StaleVersion``, а не тихая перезапись.
+
+    Ведущий ставит, правит и убирает предметы снаружи (``add``, ``edit``, ``remove``). Для него
+    законы описания те же, но предел числа предметов и право создателя не действуют.
+    """
 
     def __init__(self, space: NullSpace, subjects: Iterable[str]) -> None:
         self._space = space
@@ -90,15 +102,18 @@ class Matter:
         return self._space.inject(f"Появляется предмет «{thing_name(object_id)}»: {shown}")
 
     def edit(self, name: str, look: str) -> SceneEvent:
+        """Ведущий меняет вид любого предмета. Участники видят это как событие среды."""
         object_id, shown = described(name, look, self._subjects)
         return self._space.revise(object_id, shown, f"Теперь «{thing_name(object_id)}»: {shown}")
 
     def remove(self, name: str) -> SceneEvent:
+        """Ведущий убирает любой предмет. История его версий сохраняется."""
         object_id = thing_id(name)
         return self._space.revise(object_id, None, f"Исчезает предмет «{thing_name(object_id)}».")
 
     @property
     def things(self) -> tuple[SceneObject, ...]:
+        """Все предметы сцены, кроме её основы."""
         return tuple(o for o in self._space.objects if is_thing(o.object_id))
 
     def look_around(self, who: str) -> tuple[SceneObject, ...]:
@@ -108,6 +123,7 @@ class Matter:
         return found
 
     def create(self, who: str, name: str, look: str) -> SceneEvent:
+        """Создать предмет от имени участника, если законы и предел это позволяют."""
         object_id, shown = self._lawful(who, name, look)
         if sum(o.maker == who for o in self.things) >= MAX_HELD:
             raise self._space.refused(ObjectLimit(
@@ -124,6 +140,7 @@ class Matter:
         return event
 
     def dissolve(self, who: str, name: str) -> SceneEvent:
+        """Развоплотить свой предмет. Чужой убрать нельзя."""
         object_id = thing_id(name)
         return self._space.dissolve(who, object_id, self._version(who, object_id),
                                     f"убирает предмет «{thing_name(object_id)}»")

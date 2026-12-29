@@ -53,7 +53,12 @@ from kenosis.space import Access, Integrity, NullSpace, SpaceDirectory, SpaceRef
 
 @dataclass(frozen=True, slots=True)
 class Runtime:
-    """Сборка протокола и её предельная глубина."""
+    """Сборка протокола и её предельная глубина.
+
+    Eden — потребительский клиент MANNA, предел Q-1. SERPENT — исследовательская ветвь ARARAT,
+    предел Q-3. На стенде FLN-04 доступно Q-4. Номер сборки не говорит, на какой глубине идёт
+    текущий контакт: это задаёт договор.
+    """
 
     name: str
     max_level: QLevel
@@ -69,6 +74,26 @@ AdmissionGuard = Callable[[Sequence[Act]], str | None]
 
 
 class Coordinator:
+    """Диспетчер QUALIA: решает, можно ли акту начаться, и собирает свидетельства о нём.
+
+    Путь договора: ``negotiate`` спрашивает всех сразу, ``calibrate`` проверяет, что участники
+    различают качества, ``share`` проводит один акт, ``revoke`` или ``leave`` заканчивают участие.
+    Отозвать согласие может каждый и в любую минуту, ничьего ответа для этого не нужно.
+
+    На чём держится его надёжность:
+
+    * между проверкой и записью в журнал нет ``await``, поэтому допуск и отзыв всегда упорядочены
+      (I4);
+    * состояние следует из журнала. После перезапуска координатор читает его заново, а готовности
+      теряются намеренно: они годились на один допуск;
+    * потерянная квитанция оставляет исход неизвестным. ``query`` уточняет его, но ощущения не
+      повторяет (I5).
+
+    Чего он не знает: содержания переживаний, судьбы субъектов и того, одно ли это было переживание.
+    ``impose`` открывает договор без согласий. Это вмешательство ведущего, и журнал так его и
+    называет.
+    """
+
     def __init__(
         self,
         directory: SpaceDirectory,
@@ -94,6 +119,7 @@ class Coordinator:
         directory.closed.subscribe(self._space_closed)
 
     def attach(self, link: Link) -> None:
+        """Подключить субъекта. Без этого участником договора он быть не может."""
         self._links[link.adapter.who] = link
 
     # --- NEGOTIATING ---
@@ -125,6 +151,7 @@ class Coordinator:
         return True
 
     def propose(self, terms: Terms) -> None:
+        """Записать предложение, если сборка поддерживает такую глубину. Согласий оно не создаёт."""
         if terms.level > self.runtime.max_level:
             raise self._denied(Denial.RUNTIME, terms, f"{self.runtime.name} до {self.runtime.max_level}")
         self._register(terms)
@@ -435,11 +462,13 @@ class Coordinator:
         return SessionPhase.NEGOTIATING if live else None
 
     def session_open(self, ref: SpaceRef) -> bool:
+        """Есть ли у этой сцены незакрытые договоры."""
         return any(
             r.terms.space == ref and r.ended is None for r in self.journal.grants.values()
         )
 
     def pending_acts(self, ref: SpaceRef) -> int:
+        """Сколько актов сцены остались с неизвестным исходом."""
         return sum(
             r.outcome is Outcome.IN_DOUBT
             for r in self.journal.acts.values()

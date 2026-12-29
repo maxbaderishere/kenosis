@@ -29,7 +29,11 @@ from kenosis.signals import Signal
 
 
 class Access(StrEnum):
-    """Можно ли действовать в экземпляре."""
+    """Можно ли действовать в экземпляре.
+
+    О том, цела ли сцена, доступ не говорит: для этого есть ``Integrity``. Выйти и прочитать историю
+    можно при любом значении, даже из закрытой сцены.
+    """
 
     OPEN = "OPEN"
     ISOLATED = "ISOLATED"  # до проверки: читать и выходить можно, менять нельзя
@@ -37,7 +41,11 @@ class Access(StrEnum):
 
 
 class Integrity(StrEnum):
-    """Что на самом деле стало со сценой. Процента прочности нет."""
+    """Что на самом деле стало со сценой. Процента прочности нет.
+
+    Это правда о сцене, она известна только снаружи, ведущему. Участники и журнал видят лишь
+    наблюдаемую целостность (``Supervisor.observed``), а она бывает и неизвестной.
+    """
 
     INTACT = "INTACT"
     DEGRADED = "DEGRADED"  # подтверждены несовместимые версии одного объекта
@@ -46,7 +54,11 @@ class Integrity(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class SpaceRef:
-    """Имя экземпляра среды. Переоткрытие под тем же именем меняет поколение."""
+    """Имя экземпляра среды. Переоткрытие под тем же именем меняет поколение.
+
+    Два одинаковых Белых океана могут иметь разную историю. Договоры, связи Ковчегов и записи
+    реестра привязаны к паре целиком, поэтому новое поколение не наследует прежних разрешений.
+    """
 
     space_id: str
     generation: int
@@ -57,6 +69,12 @@ class SpaceRef:
 
 @dataclass(frozen=True, slots=True)
 class SceneObject:
+    """Одна версия предмета сцены. Изменение создаёт следующую, а прежняя остаётся в истории.
+
+    По ``version`` сцена узнаёт, что предмет изменился, пока участник думал. Два разных состояния
+    под одним номером означают, что единой сцены больше нет (``NullSpace.attest``).
+    """
+
     object_id: str
     version: int
     state: str
@@ -65,16 +83,22 @@ class SceneObject:
     maker: str | None = field(default=None, compare=False)
 
     def seen_by(self, who: str) -> bool:
+        """Вправе ли участник видеть этот предмет."""
         return self.visible_to is None or who in self.visible_to
 
 
 @dataclass(frozen=True, slots=True)
 class SceneEvent:
-    """Событие сцены вместе со списком тех, кому оно было показано."""
+    """Событие сцены вместе со списком тех, кому оно было показано.
+
+    ``audience`` фиксируется в момент события: вошедший позже его не увидит. ``index`` задаёт единый
+    порядок ленты. Начало ``event_id`` называет род события: ``ENTER``, ``LEAVE``, ``SAY``, ``ONE``,
+    ``EXTERNAL``, ``OUTSIDE`` или имя предмета.
+    """
 
     event_id: str
     index: int
-    actor: str | None  # None: внешнее событие или общая реплика, см. ``common``
+    actor: str | None  # None: событие среды, общая реплика или голос извне, см. ``common`` и ``outside``
     description: str
     audience: frozenset[str]
 
@@ -83,11 +107,20 @@ class SceneEvent:
         """Общая реплика: сказана от имени нескольких, и одного автора у неё нет."""
         return self.event_id.startswith("ONE-")
 
+    @property
+    def outside(self) -> bool:
+        """Слова того, кто говорит извне. Он не участник и не среда."""
+        return self.event_id.startswith("OUTSIDE-")
+
 
 class Presence:
     """Присутствие одного субъекта в одной сцене: его собственный поток событий.
 
-    Держится на связи, которую открыл Ковчег, и заканчивается вместе с ней.
+    Держится на связи, которую открыл Ковчег, и заканчивается вместе с ней. Сам Ковчег сцене не
+    достаётся: у присутствия есть только ``SemanticLink``.
+
+    События приходят в личную очередь, и субъект читает её в собственном темпе. Медленный никого не
+    задерживает и ничего не пропускает: уже доставленное дочитывают и после выхода.
     """
 
     def __init__(self, who: str, ref: SpaceRef, link: SemanticLink) -> None:
@@ -97,6 +130,7 @@ class Presence:
         self._inbox: asyncio.Queue[SceneEvent | None] = asyncio.Queue()
 
     def deliver(self, event: SceneEvent) -> None:
+        """Передать событие в личный поток. Ждать, пока субъект его прочтёт, сцена не будет."""
         self._inbox.put_nowait(event)
 
     def own(self, event: SceneEvent) -> None:
@@ -119,10 +153,24 @@ class Presence:
 
 
 class NullSpace:
-    """Один экземпляр общей сцены.
+    """Один экземпляр Нулевого пространства: общая сцена, где встречаются субъекты.
 
-    Изменения сцены выполняются без ``await``, поэтому каждое неделимо: из двух
-    одновременных движений к одному яблоку принимается ровно одно.
+    Войти можно только с Ковчегом (``enter``). Тело, образ и даже речь необязательны: участник,
+    который молчит, присутствует так же, как остальные.
+
+    Сцена отвечает за три вещи: кто в ней находится, какие в ней предметы и кому показано каждое
+    событие. Чужих чувств она не передаёт. Провиденс видит круги на воде и может догадаться, что
+    Габриэлу холодно, но почувствовать этот холод она может только по договору QUALIA.
+
+    Изменения сцены выполняются без ``await``, поэтому каждое неделимо: из двух одновременных
+    движений к одному яблоку принимается ровно одно, а второй участник получает ``StaleVersion``.
+    Добавить сюда ``await`` значит сломать это правило.
+
+    Экземпляр живёт один раз. После ``shut`` его не открыть, следующая сцена с тем же именем получит
+    новое поколение. Открывает и закрывает экземпляры ``SpaceDirectory``.
+
+    Имя досталось от старой рабочей области MANNA: в 2029 году две модели сорок минут согласовывали
+    маршруты, а в счёте стояло ноль токенов. Сегодня тот обмен отнесли бы к TEHOM.
     """
 
     def __init__(self, ref: SpaceRef, time: WorldTime) -> None:
@@ -144,10 +192,12 @@ class NullSpace:
 
     @property
     def access(self) -> Access:
+        """Можно ли действовать. С назначенного мига раскрытия сцена уже закрыта."""
         return Access.CLOSED if self._doomed else self._access
 
     @property
     def integrity(self) -> Integrity:
+        """Фактическая целостность. Участникам её не сообщают."""
         return Integrity.COLLAPSED if self._doomed else self._integrity
 
     @property
@@ -250,10 +300,12 @@ class NullSpace:
 
     @property
     def members(self) -> frozenset[str]:
+        """Кто числится в сцене. После закрытия имена остаются, пока участники не выйдут сами."""
         return frozenset(self._present)
 
     @property
     def events(self) -> tuple[SceneEvent, ...]:
+        """Вся лента по порядку. Это взгляд снаружи, участнику отвечает ``witnessed_by``."""
         return tuple(self._events)
 
     def enter(self, who: str, ark: Ark | None) -> Presence:
@@ -307,6 +359,11 @@ class NullSpace:
         self.require_open()
         return self._emit("EXTERNAL", None, self._message(text))
 
+    def address(self, text: str) -> SceneEvent:
+        """Обратиться к присутствующим извне. Говорящий в сцену не входит."""
+        self.require_open()
+        return self._emit("OUTSIDE", None, self._message(text))
+
     @staticmethod
     def _message(text: str) -> str:
         if not text.strip():
@@ -314,6 +371,7 @@ class NullSpace:
         return text.strip()
 
     def put(self, object_id: str, state: str, visible_to: frozenset[str] | None = None) -> None:
+        """Поставить предмет от имени среды. Событием это не становится."""
         self.require_open()
         if object_id in self._objects:
             raise self.refused(DuplicateObject(f"объект {object_id} уже есть в сцене", about=object_id))
@@ -370,6 +428,7 @@ class NullSpace:
         return self._emit(object_id, who, description, seen.visible_to)
 
     def look(self, who: str, object_id: str) -> SceneObject:
+        """Посмотреть на предмет. Нет его или он скрыт, отказ не уточняет."""
         self._require_member(who)
         found = self._objects.get(object_id)
         if found is None or not found.seen_by(who):
@@ -388,6 +447,7 @@ class NullSpace:
         return self._emit(object_id, who, description, seen.visible_to)
 
     def witnessed_by(self, who: str) -> tuple[SceneEvent, ...]:
+        """Что из ленты было показано этому участнику."""
         return tuple(e for e in self._events if who in e.audience)
 
     def refused(self, error: NullSpaceError) -> NullSpaceError:
@@ -430,7 +490,12 @@ class NullSpace:
 
 
 class SpaceDirectory:
-    """Открывает пространства и следит за поколениями."""
+    """Открывает пространства и следит за поколениями.
+
+    Под одним именем одновременно открыт один экземпляр. Закрытый каталог помнит дальше
+    (``recall``), чтобы из него можно было выйти, а ведущий мог его осмотреть. На ``closed``
+    подписаны координатор и ведущий: о потере сцены они узнают в то же мгновение.
+    """
 
     def __init__(self, time: WorldTime) -> None:
         self.closed: Signal[NullSpace] = Signal()
@@ -440,6 +505,7 @@ class SpaceDirectory:
         self._last_generation: dict[str, int] = {}
 
     def open(self, space_id: str, first_generation: int = 1) -> NullSpace:
+        """Открыть следующее поколение сцены с этим именем."""
         if space_id in self._open:
             raise SpaceAlreadyOpen(f"{space_id} уже открыто", about=space_id)
         generation = self._last_generation.get(space_id, first_generation - 1) + 1

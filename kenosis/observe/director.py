@@ -11,6 +11,7 @@ from kenosis.errors import NullSpaceError, SpaceError
 from kenosis.matter import PREFIX
 from kenosis.observe.depth import parse_level
 from kenosis.observe.feed import shown
+from kenosis.observe.names import OUTSIDER
 from kenosis.observe.ocean import CALM, ICE, WATER
 from kenosis.observe.orders import CHANGE, CREATE, DISSOLVE, named
 from kenosis.observe.plan import MAX_TEXT, Cue
@@ -19,7 +20,7 @@ from kenosis.qualia.terms import QLevel
 from kenosis.space import Access, SceneObject
 from kenosis.terminal import Ask
 
-EXIT = "/выход"
+EXIT, EVENT = "/выход", "/событие"
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,13 +33,21 @@ class Command:
 
 
 class Director:
-    """Ведёт сеанс по строкам ведущего и по событиям, которые он назначил заранее."""
+    """Пульт ведущего: ведёт сеанс по его строкам и по событиям, назначенным заранее.
+
+    Строка без знака / — обращение извне, его слышат все. Строка со знаком / — команда: сменить
+    обстановку, изолировать, разрушить или открыть океан, изменить глубину связи.
+
+    Голоса сюда доступа не имеют. Реплика, похожая на команду ведущего, останется репликой. О
+    моделях пульт ничего не знает.
+    """
 
     def __init__(self, session: Observation, cues: Iterable[Cue] = ()) -> None:
         self._session = session
         self._cues = deque(sorted(cues, key=lambda cue: cue.after))
         self._stage = session.stage
         self.commands = {
+            EVENT: Command("что-то случилось в самой среде, например /событие Пошёл снег", self._event, True),
             CREATE: Command("добавить предмет — /создать имя: вид", self._add, True),
             CHANGE: Command("изменить предмет — /изменить имя: новый вид", self._edit, True),
             DISSOLVE: Command("удалить любой предмет — /убрать имя", self._remove, True),
@@ -84,8 +93,9 @@ class Director:
                         return
                 else:
                     cue = self._cues.popleft()
-                    raw = cue.line
-                    self._stage.note(f"По сценарию, {cue.after} с: {raw}")
+                    self._stage.note(f"По сценарию, {cue.after} с: {cue.line}")
+                    # Обычный текст в сценарии — событие среды, а не слова ведущего.
+                    raw = cue.line if cue.line.lstrip().startswith("/") else f"{EVENT} {cue.line}"
                 line = "".join(c for c in raw if c.isprintable()).strip()
                 if line.lower() == EXIT:
                     return
@@ -97,8 +107,9 @@ class Director:
             await self._session.finish()
 
     async def handle(self, line: str) -> None:
+        """Исполнить одну строку ведущего: обращение или команду."""
         if not line.startswith("/"):
-            self._inject(line)
+            self._address(line)
             return
         word, _, rest = line.partition(" ")
         command, space = self.commands.get(word.lower()), self._session.space
@@ -119,13 +130,16 @@ class Director:
                   for n in range(1, top + 1))
         return (*self.commands, f"/сверить {CALM}", f"/сверить {ICE}", *levels, EXIT)
 
-    def _inject(self, text: str) -> None:
+    def _address(self, text: str) -> None:
         try:
-            self._session.space.inject(text)
+            self._session.space.address(text)
         except SpaceError as refusal:
-            self._stage.refuse(f"Событие не попало в сцену. {refusal}.")
+            self._stage.refuse(f"Участники вас не услышали. {refusal}.")
 
     # --- команды ---
+
+    async def _event(self, text: str) -> None:
+        self._session.space.inject(text)
 
     async def _add(self, request: str) -> None:
         self._session.ocean.matter.add(*named(request))
@@ -146,7 +160,7 @@ class Director:
         self._session.ocean.reset_environment()
 
     async def _help(self, _: str) -> None:
-        self._stage.note("Обычный текст — событие среды, его увидят все голоса. Команды:")
+        self._stage.note(f"Обычный текст участники услышат как «{OUTSIDER}». Команды:")
         self._stage.rows([
             *((name, command.about) for name, command in self.commands.items()),
             (EXIT, "завершить сеанс"),

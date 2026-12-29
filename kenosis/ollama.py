@@ -10,6 +10,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPException
 
+from kenosis.language import Language
 from kenosis.llm import ModelError, spoken, voice_messages
 
 HOST = "127.0.0.1:11434"
@@ -17,9 +18,10 @@ HOST = "127.0.0.1:11434"
 # занимает 11–15 секунд. Поэтому без явного выбора всех озвучивает первая.
 OLLAMA_MODELS = {"QWEN": "qwen3.5:4b", "GEMMA": "gemma4:e2b-it-qat"}
 CONTEXT = 8192  # своё окно Ollama меньше: начало правил мира она отбросила бы молча
-# Без штрафа за повтор маленькая модель зацикливается на одной фразе, при 1,2 уже портит слова.
-OPTIONS: dict[str, float] = {"num_ctx": CONTEXT, "num_predict": 384, "temperature": 0.9,
-                             "repeat_penalty": 1.1, "repeat_last_n": 512}
+# Без штрафа за повтор маленькая модель зацикливается на одной фразе, а при большом штрафе и высокой
+# температуре путает русские окончания.
+OPTIONS: dict[str, float] = {"num_ctx": CONTEXT, "num_predict": 384, "temperature": 0.6,
+                             "repeat_penalty": 1.05, "repeat_last_n": 256}
 _LABEL = re.compile(r"\[[A-ZА-ЯЁ][A-ZА-ЯЁ0-9 _-]*\]")  # [QUALIA], [SILENCE] посреди речи
 TIMEOUT = 180  # запрос ждёт и загрузки модели, и очереди за другим голосом
 LIST_TIMEOUT = 5
@@ -31,6 +33,7 @@ class OllamaModel:
     """Родной API Ollama: в отличие от совместимого с OpenAI, он принимает размер окна."""
 
     model: str
+    language: Language = Language.RUSSIAN
 
     def __post_init__(self) -> None:
         if not self.model.strip():
@@ -39,12 +42,13 @@ class OllamaModel:
             raise ValueError(f"{self.model} работает в облаке Ollama, а не на этом компьютере")
 
     async def respond(self, history: tuple[str, ...]) -> str | None:
+        """Спросить модель в отдельном потоке, чтобы остальные голоса не ждали."""
         return await asyncio.to_thread(self._request, history)
 
     def _request(self, history: tuple[str, ...]) -> str | None:
         body = json.dumps({
             "model": self.model,
-            "messages": voice_messages(history),
+            "messages": voice_messages(history, self.language),
             "stream": False,
             "think": False,
             "options": OPTIONS,
@@ -91,6 +95,7 @@ def _in_cloud(model: str) -> bool:
     return model.strip().casefold().endswith(("-cloud", ":cloud"))
 
 
-def ollama(slot: str, config: Mapping[str, str]) -> OllamaModel:
+def ollama(slot: str, config: Mapping[str, str],
+           language: Language = Language.RUSSIAN) -> OllamaModel:
     """Модель слота. Другую задаёт, например, ``KENOSIS_QWEN_MODEL``."""
-    return OllamaModel(config.get(f"KENOSIS_{slot}_MODEL", OLLAMA_MODELS[slot]).strip())
+    return OllamaModel(config.get(f"KENOSIS_{slot}_MODEL", OLLAMA_MODELS[slot]).strip(), language)

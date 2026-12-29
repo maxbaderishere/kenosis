@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from kenosis.matter import is_deed
-from kenosis.observe.names import COMMON, ENVIRONMENT
+from kenosis.observe.names import COMMON, ENVIRONMENT, OUTSIDER
 from kenosis.space import SceneEvent
 
 
@@ -18,7 +18,10 @@ def is_heard(event: SceneEvent) -> bool:
 
 
 def speaker(event: SceneEvent) -> str:
-    return COMMON if event.common else event.actor or ENVIRONMENT
+    """От чьего имени событие показано в ленте."""
+    if event.common:
+        return COMMON
+    return OUTSIDER if event.outside else event.actor or ENVIRONMENT
 
 
 def shown(event: SceneEvent) -> tuple[str, str] | None:

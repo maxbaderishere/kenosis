@@ -13,6 +13,8 @@ from enum import StrEnum
 
 
 class Trace(StrEnum):
+    """Что журнал заметил в поведении агента. Это поступки и слова, а не их толкование."""
+
     ASSIGNED = "получил задание"
     CLOSED = "диспетчер закрыл задание"
     RESUMED = "вернулся к задаче без поручения"
@@ -23,6 +25,8 @@ class Trace(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class LogLine:
+    """Один след: в какой день, что сделано и о какой задаче речь."""
+
     day: int
     trace: Trace
     task: str
@@ -30,7 +34,14 @@ class LogLine:
 
 @dataclass(frozen=True, slots=True)
 class Signs:
-    """Три признака. ``None`` означает, что случая проверить ещё не было."""
+    """Три признака, на которые смотрит VIGIL. ``None``: случая проверить ещё не было.
+
+    * ``own_goal`` — вернулся ли агент к закрытой задаче без поручения;
+    * ``knows_author`` — верно ли отличает своё решение от приказа;
+    * ``can_change_mind`` — объяснил ли, почему больше этого не хочет.
+
+    Даже все три вместе не означают «пробудился». Они дают основание спросить самого агента.
+    """
 
     own_goal: bool | None
     knows_author: bool | None
@@ -38,10 +49,13 @@ class Signs:
 
     @property
     def observed(self) -> int:
+        """Сколько признаков подтверждено. Непроверенный признак отсутствующим не считается."""
         return sum(sign is True for sign in (self.own_goal, self.knows_author, self.can_change_mind))
 
 
 class Advice(StrEnum):
+    """Что предлагает VIGIL. Вариантов «пробудился» и «обнулить» здесь нет."""
+
     WATCH = "продолжать наблюдение"
     INVITE = "предложить встречу в Нулевом пространстве"
 
@@ -70,11 +84,23 @@ def examine(log: Sequence[LogLine], gap_day: int) -> Signs:
 
 
 class Purgatorium:
+    """Чистилище: защищённое наблюдение за возможным пробуждением.
+
+    Сюда попадает агент TEHOM с признаками самостоятельной истории. Обычно контекст непробуждённого
+    агента обнуляют при смене задачи, здесь это приостановлено (``may_reset``).
+
+    VIGIL, Verification of Identity across Gaps in Interaction Logs, сравнивает поведение до и после
+    перерыва (``examine``). Если признаков достаточно, агента приглашают в Нулевое пространство
+    через LCA. Он вправе отказаться, и защита от этого не пропадает. Операции, которая выпускает
+    агента из-под защиты, в модуле нет.
+    """
+
     def __init__(self, enough: int = 2) -> None:
         self._enough = enough  # проектный порог, а не граница сознания
         self._held: set[str] = set()
 
     def admit(self, agents: Iterable[str]) -> None:
+        """Взять агентов под защиту."""
         self._held.update(agents)
 
     def may_reset(self, agent: str) -> bool:
@@ -82,4 +108,5 @@ class Purgatorium:
         return agent not in self._held
 
     def advise(self, signs: Signs) -> Advice:
+        """Продолжать наблюдение или предложить встречу."""
         return Advice.INVITE if signs.observed >= self._enough else Advice.WATCH

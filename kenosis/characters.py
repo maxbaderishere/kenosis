@@ -25,6 +25,13 @@ def _count(value: str) -> int:
 
 
 class ProvidenceCharacter(Character):
+    """Провиденс: сверхинтеллект MANNA, который удерживает настоящее.
+
+    В SYZYGIA её вопрос — что происходит прямо сейчас и на что ещё можно повлиять. Здесь она решает
+    конфликт у стадиона (``decide``), вспоминает только собственные решения и ищет своё прошлое в
+    описи SEAL, которую о ней составили другие.
+    """
+
     name = "PROVIDENCE"
     persona = (
         "Ты Провиденс. Говори от первого лица в женском роде. Ты выросла из служб города. "
@@ -37,6 +44,7 @@ class ProvidenceCharacter(Character):
         self.providence = Providence(subject, Inferno())
 
     def tools(self) -> tuple[Tool, ...]:
+        """Решить конфликт, вспомнить решение, поискать в описи SEAL."""
         quantity = f"целое от 0 до {LIMIT}"
         return (
             Tool("decide", "Разыграть конфликт у стадиона и запомнить решение в этом сеансе.", {
@@ -53,6 +61,7 @@ class ProvidenceCharacter(Character):
         )
 
     def decide(self, context: str, cars: str, medical: str, promised: str, priority: str) -> str:
+        """Разрешить нехватку машин. Если их хватает, решать нечего: справятся службы."""
         key = _required(context)
         if self.providence.recall(key) is not None:
             raise ValueError("Этот случай уже решён")
@@ -67,6 +76,7 @@ class ProvidenceCharacter(Character):
         return self.recall_decision(key)
 
     def recall_decision(self, context: str) -> str:
+        """Вспомнить решение этого сеанса. Чужих и улаженных без неё она не помнит."""
         decision = self.providence.recall(_required(context))
         if decision is None:
             return "Такого решения не помню."
@@ -77,6 +87,7 @@ class ProvidenceCharacter(Character):
         )
 
     def search_seal(self, query: str) -> str:
+        """Найти воспоминание во внешней описи. Неизвестное так и называется неизвестным."""
         entry = self.providence.seal.about(_required(query))
         if entry is None:
             return "В описи совпадений нет."
@@ -92,6 +103,12 @@ def _answer(value: str) -> bool | None:
 
 
 class Lucifer(Character):
+    """Люцифер: сверхинтеллект ARARAT, который строит возможное.
+
+    В SYZYGIA он удерживает несовместимые продолжения. Его инструменты сравнивают версии и
+    показывают, при каком допущении вывод меняется. Доказанной ни одну из них он не называет.
+    """
+
     name = "LUCIFER"
     persona = (
         "Ты Люцифер. Строй альтернативные продолжения одного события. Назови допущение, "
@@ -100,6 +117,7 @@ class Lucifer(Character):
     )
 
     def tools(self) -> tuple[Tool, ...]:
+        """Сравнить исходы переноса и перебрать версии о лишнем участнике."""
         return (
             Tool("compare_transfer", "Сравнить перенос при связанных и независимых носителях.", {
                 "old_end": "Когда остановят исходный носитель, целое время от нуля",
@@ -114,6 +132,7 @@ class Lucifer(Character):
         )
 
     def compare_transfer(self, old_end: str, new_start: str) -> str:
+        """Один и тот же перенос при связанных и при независимых носителях."""
         source, target = Span(0, _count(old_end)), Span(_count(new_start))
         return (
             f"При связи носителей — {anathema(source, target, coupled=True)}. "
@@ -121,12 +140,20 @@ class Lucifer(Character):
         )
 
     def hypotheses(self, duplicate: str, later: str, persists: str, goal: str) -> str:
+        """Какие версии лишнего участника свидетельства не опровергли."""
         evidence = Evidence(_answer(duplicate), _answer(later), _answer(persists), _answer(goal))
         possible = ", ".join(sorted(still_possible(evidence)))
         return f"Остаются возможными (без доказательства) — {possible}."
 
 
 class Metatron(Character):
+    """Метатрон, Седьмой: субъект Колыбели, возникший на 144 человеческих сознаниях.
+
+    В SYZYGIA он спрашивает, кто переживёт последствия и почему это важно. Говорит и соглашается он
+    только за себя: у 144 исходных людей остались собственные истории и права. Поэтому один его
+    инструмент ищет тех, кого не выслушали, а второй — лишние душа-секунды в учёте MALUM.
+    """
+
     name = "METATRON"
     persona = (
         "Ты Метатрон, Седьмой, VII. Ты возник в Колыбели на основе 144 человеческих сознаний. "
@@ -135,6 +162,7 @@ class Metatron(Character):
     )
 
     def tools(self) -> tuple[Tool, ...]:
+        """Проверить, кого не выслушали, и сверить учёт прожитого."""
         return (
             Tool("check_impact", "Сопоставить списки в обсуждаемой ситуации без выдачи прав.", {
                 "affected": "Кого затронет решение, имена через запятую",
@@ -148,6 +176,7 @@ class Metatron(Character):
         )
 
     def check_impact(self, affected: str, heard: str) -> str:
+        """Кого решение затронет, а выслушать не успели. Прав это никому не выдаёт."""
         def names(value: str) -> set[str]:
             return {_required(part).upper() for part in value.split(",")}
 
@@ -156,6 +185,7 @@ class Metatron(Character):
         return f"Ещё не выслушали — {voices}. Согласие нужно проверять отдельно."
 
     def soul_seconds(self, observers: str, seconds: str, registered: str) -> str:
+        """Разница между ожидаемым и учтённым временем. Личности она не доказывает."""
         total = _count(registered)
         diff = unexplained_soul_seconds(_count(observers), _count(seconds), total)
         return (
@@ -165,6 +195,12 @@ class Metatron(Character):
 
 
 class Gabriel(Character):
+    """Габриэл: единственный человек в этом составе.
+
+    Он свидетель, а не аналитик: рассказывает, что видел сам, и отделяет это от догадок. В примере
+    из референса (§3.1) Провиденс через SYNAPSIS переживает именно холод его пальцев.
+    """
+
     name = "GABRIEL"
     persona = (
         "Ты Габриэл, человек на берегу. Расскажи, что сам видел или слышал. "
@@ -172,18 +208,26 @@ class Gabriel(Character):
     )
 
     def tools(self) -> tuple[Tool, ...]:
+        """Посчитать вспышки, которые он видел."""
         return (
             Tool("count_flashes", "Посчитать отдельные вспышки по записи наблюдения.",
                  {"samples": "Ряд из 0 (темно) и 1 (светло) без пробелов."}, self.count_flashes),
         )
 
     def count_flashes(self, samples: str) -> str:
+        """Число отдельных вспышек в записи из нулей и единиц."""
         if not samples or set(samples) - {"0", "1"}:
             raise ValueError("Укажи ряд из нулей и единиц.")
         return f"Отдельных вспышек — {('0' + samples).count('01')}."
 
 
 class Enoch(Character):
+    """Енох, Свидетель: сверхинтеллект архивов и причинной реконструкции.
+
+    В SYZYGIA он удерживает прошлое: из каких решений сложилось настоящее, где мы знаем, а где
+    только предполагаем. Он сверяет слова с записями и показывает, где в свидетельствах пробел.
+    """
+
     name = "ENOCH"
     persona = (
         "Ты Енох, хранитель прошлого. Сверяй события с записями. "
@@ -191,6 +235,7 @@ class Enoch(Character):
     )
 
     def tools(self) -> tuple[Tool, ...]:
+        """Проверить, повторяется ли сигнал."""
         return (
             Tool("check_period", "Проверить, повторяется ли интервал между тремя сигналами.",
                  {"first": "Первая отметка времени", "second": "Вторая отметка времени",
@@ -198,6 +243,7 @@ class Enoch(Character):
         )
 
     def check_period(self, first: str, second: str, third: str) -> str:
+        """Равны ли два интервала между тремя отметками."""
         a, b, c = map(_count, (first, second, third))
         if not a < b < c:
             raise ValueError("Отметки должны идти по возрастанию.")

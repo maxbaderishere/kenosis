@@ -113,6 +113,8 @@ def test_cues_come_in_time_and_may_be_commands():
         return session, asyncio.get_running_loop().time() - start
 
     session, lasted = run_virtual(scene())
+    snow = next(e for e in session.space.events if e.description == "Снег")
+    assert snow.event_id.startswith("EXTERNAL-") and not snow.outside  # по сценарию говорит среда, а не ведущий
     assert moments["Снег"] == pytest.approx(10, abs=0.1) and lasted == pytest.approx(40, abs=0.5)
     assert str(session.space.integrity) == "DEGRADED"
 

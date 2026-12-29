@@ -18,6 +18,7 @@ class Pace:
     endless: bool = False
 
     def allows(self, calls: int) -> bool:
+        """Можно ли сделать ещё один запрос."""
         return self.limit is None or calls < self.limit
 
     def lull(self, silences: int) -> float:
@@ -38,6 +39,7 @@ class Rounds:
         self._next = asyncio.Event()
 
     async def wait(self) -> None:
+        """Закончить раунд и дождаться остальных."""
         self._ready += 1
         start = self._next
         self._advance()

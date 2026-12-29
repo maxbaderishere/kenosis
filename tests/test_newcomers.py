@@ -109,7 +109,7 @@ def admit(*lines, recruit=None):
 
 
 def test_newcomer_joins_a_running_conversation():
-    session, guest, hosts, _ = admit("Снег", "/впустить Гамма", "Дождь")
+    session, guest, hosts, _ = admit("/событие Снег", "/впустить Гамма", "/событие Дождь")
     assert session.present == {"Альфа", "Бета", "Гамма"} and not session.space.members
     told = guest.histories[-1]
     assert told[0].startswith("Ты Гамма.") and "Альфа, Бета, Гамма" in told[0]

@@ -18,7 +18,14 @@ from kenosis.learning.cache import trained
 
 
 class LatentExchange(nn.Module):
-    """Агенты с личными наблюдениями и общей средой обмена."""
+    """Агенты с личными наблюдениями и общей средой обмена.
+
+    Каждый видит только своё (``look``), говорит вектором (``speak``) и слушает сумму чужих
+    (``listen``). Вывод делает первый агент (``conclude``). ``muted=True`` заменяет чужие сообщения
+    тишиной: так проверяют, что результат действительно дал канал.
+
+    На этой модели построены и эксперимент MANNA 2029 года, и слух трёх служб в TEHOM.
+    """
 
     def __init__(
         self, observed: Sequence[int], out: int, *, hidden: int = 48, message: int = 12
@@ -33,6 +40,7 @@ class LatentExchange(nn.Module):
         )
 
     def begin(self, observations: Sequence[Tensor]) -> list[Tensor]:
+        """Начальные состояния: каждый агент посмотрел на своё."""
         return [torch.tanh(f(x)) for f, x in zip(self.look, observations, strict=True)]
 
     def messages(self, states: Sequence[Tensor]) -> Tensor:
@@ -53,6 +61,7 @@ class LatentExchange(nn.Module):
     def forward(
         self, observations: Sequence[Tensor], rounds: int = 2, *, muted: bool = False
     ) -> Tensor:
+        """Полный обмен за ``rounds`` тактов и вывод первого агента."""
         states = self.begin(observations)
         for _ in range(rounds):
             states = self.step(states, muted=muted)
@@ -90,7 +99,11 @@ def fleet_batch(count: int, rng: torch.Generator) -> tuple[list[Tensor], Tensor]
 
 @dataclass(frozen=True, slots=True)
 class FleetResult:
-    """Какая доля машин уехала не туда."""
+    """Какая доля машин уехала не туда.
+
+    ``together`` — агенты обменивались векторами, ``muted`` — работали в тишине и были обучены
+    именно этому. Разница показывает, что в сообщениях был смысл, хотя слов в них не было.
+    """
 
     together: float
     muted: float

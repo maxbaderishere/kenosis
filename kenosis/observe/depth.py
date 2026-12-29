@@ -25,11 +25,16 @@ QUALITIES: Mapping[QLevel, Mapping[str, str]] = {
     QLevel.MNEMONIC: {"эпизод": "memory.episode"},
     QLevel.EMPATHIC: {"мысль": "attention.thought"},
 }
+_ENGLISH = {
+    "cold": "холод", "warmth": "тепло", "warm": "тепло", "touch": "касание", "surf": "прибой", "salt": "соль",
+    "sadness": "печаль", "joy": "радость", "fear": "страх", "anxiety": "тревога", "longing": "тоска",
+}  # fmt: skip
 _NAMES = {channel: name for named in QUALITIES.values() for name, channel in named.items()}
 MAX_TEXT = 500
 
 
 def parse_level(raw: str) -> QLevel:
+    """Прочитать глубину: «Q-2», «q2» или просто «2»."""
     found = re.fullmatch(r"(?:q[-–—‑]?)?([0-5])", raw.strip().strip(".,!:;»«").lower())
     if found is None:
         raise TermsError("назовите глубину от Q-0 до Q-5, например Q-2")
@@ -44,6 +49,7 @@ def bench(level: QLevel) -> Runtime:
 
 
 def quality_name(channel: str) -> str:
+    """Русское имя качества. У незнакомого остаётся имя канала."""
     return _NAMES.get(channel, channel)
 
 
@@ -66,6 +72,7 @@ def content(level: QLevel, what: str) -> tuple[str, str]:
     if level in (QLevel.MNEMONIC, QLevel.EMPATHIC):
         return next(iter(named.values())), text
     for word in re.findall(r"\w+", text.lower()):
+        word = _ENGLISH.get(word, word)
         for name, channel in named.items():
             if word.startswith(name[:4]):
                 return channel, name
@@ -73,6 +80,7 @@ def content(level: QLevel, what: str) -> tuple[str, str]:
 
 
 def how_to_share(level: QLevel) -> str:
+    """Подсказка голосу, чем и как делятся на этой глубине."""
     if level is QLevel.MNEMONIC:
         return "/разделить <короткий эпизод из твоей истории> — остальные проживут его от первого лица"
     if level is QLevel.EMPATHIC:

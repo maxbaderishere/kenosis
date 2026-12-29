@@ -61,8 +61,7 @@ Screen.-narrow #board { width: 100%; height: 2fr; }
 #gauge-stability { width: 1fr; }
 #newcomer { width: 1fr; margin: 0 1 0 0; }
 #environment { height: 4; }
-#things { height: auto; max-height: 8; margin: 0 0 1 0; }
-#thing-name { margin: 0 0 1 0; }
+#things { height: auto; max-height: 8; }
 
 /* Сценарии */
 #library { width: 30; height: 1fr; background: $plate; padding: 0 1; }
@@ -74,7 +73,8 @@ Screen.-narrow #library { width: 22; }
 #plan-bar { height: 1; margin: 0 1 1 1; }
 #plan-bar Label { color: $quiet; margin: 0 1 0 0; }
 #voices, #model { width: 1fr; }
-#model, #plan-no-limit { display: none; }
+#language { width: 23; }
+#model, #language, #plan-no-limit { display: none; }
 #plan-common #plan-no-limit { width: 1fr; }
 #plan-bar Button { margin: 0 0 0 1; }
 #plan-run { background: $signal; color: $ground; text-style: bold; }
@@ -100,11 +100,16 @@ Screen.-narrow .plan-column { width: 100%; }
 .drop { width: 5; min-width: 5; }
 
 /* Поверх окна */
-CommandMenu, Glossary { align: center middle; background: $ground 60%; }
+CommandMenu, Glossary, ThingDialog, PlaceMenu { align: center middle; background: $ground 60%; }
 .dialog { width: 78; max-width: 96%; height: auto; max-height: 90%; background: $plate;
           border: round $signal; border-title-color: $signal; padding: 1; }
 #commands { height: auto; max-height: 24; }
 .dialog .hint { margin: 1 0 0 1; }
 Glossary .dialog { height: 80%; }
 #term { margin: 0 0 1 0; }
+#places { height: auto; max-height: 24; }
+ThingDialog Label { color: $quiet; }
+#thing-name { margin: 0 0 1 0; }
+#thing-look { height: 4; }
+#thing-error { height: auto; min-height: 1; color: $danger; }
 #found { height: auto; }

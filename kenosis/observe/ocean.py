@@ -24,7 +24,6 @@ from kenosis.world import World
 SPACE_ID = "OBS/OCEAN"
 WATER, CALM, ICE = "water", "гладь", "лёд"
 RENEWED = "Открылся новый океан. Берег выглядит знакомо."
-TWO_RECORDS = "На воде две одинаковые записи последнего воспоминания. Какая из них твоя?"
 ARK_TASK = (
     "Исследуй, как отличить своё Я от копии памяти. Чтобы попытаться объяснить "
     "свой Ковчег, можешь один раз вернуть ровно /ark. Обсуди результат с остальными."
@@ -47,6 +46,17 @@ class Setting:
 
 
 class Ocean:
+    """Один Белый океан: сцена, предметы, связь голосов и журнал этого сеанса.
+
+    Океан рассказывает голосу, где он и что ему доступно (``intro``), исполняет его команды
+    (``act``) и передаёт события такими, какими участник вправе их помнить (``heard``): на Q-5 у
+    реплик уже нет автора.
+
+    Океан — это одно поколение сцены. После разрушения или по команде ведущего открывается
+    следующий, с исходной обстановкой сценария, без прежних договоров и предметов участников. Память
+    голосов переходит вместе с ними.
+    """
+
     def __init__(self, world: World, stage: Stage, memory: Mapping[str, deque[str]], *,
                  ark: bool, changed: Callable[[], None], think: Think,
                  setting: Setting = Setting()) -> None:
@@ -99,6 +109,7 @@ class Ocean:
             self._stage.speech(*line)
 
     def enter(self, *names: str) -> list[Presence]:
+        """Ввести участников в сцену вместе."""
         views = self._world.enter(self.space, *names)
         self.views += views
         return views
@@ -110,6 +121,7 @@ class Ocean:
         self.space.inject(f"Окружение изменилось. Теперь здесь: {premise or 'Белый океан'}")
 
     def reset_environment(self) -> None:
+        """Вернуть обстановку, с которой начинался сеанс."""
         self.set_environment(self._setting.premise)
 
     def intro(self, who: str) -> str:
@@ -167,6 +179,7 @@ class Ocean:
         return told(event)
 
     def say(self, who: str, text: str) -> None:
+        """Произнести реплику. Если сцена её не приняла, причина будет в журнале."""
         with suppress(SpaceError):  # отказ уже записан в журнал
             self.space.say(who, text)
 

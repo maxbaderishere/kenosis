@@ -64,6 +64,7 @@ class _Perception(nn.Module):
         self.strength = nn.Linear(width, 1)
 
     def loss(self, state: Tensor, kind: Tensor, strength: Tensor) -> Tensor:
+        """Насколько субъект ошибается в названии качества и в его силе."""
         named = nn.functional.cross_entropy(self.name(state), kind)
         return named + 4 * nn.functional.mse_loss(self.strength(state)[:, 0], strength)
 
@@ -81,7 +82,11 @@ class _Translator(nn.Module):
 
 @dataclass(frozen=True, slots=True)
 class Body:
-    """Устройство восприятия. Разным субъектам даются разные."""
+    """Устройство восприятия. Разным субъектам даются разные.
+
+    Размерность, активация и начальное состояние решают, как холод выглядит изнутри. Поэтому
+    состояния двух субъектов несопоставимы, и между ними нужен перевод.
+    """
 
     width: int
     activation: type[nn.Module]
@@ -107,7 +112,12 @@ def _newcomer_body(soul_id: str) -> Body:
 
 
 class LearnedSensorium:
-    """Реализация ``Sensorium`` на обученных сетях одного субъекта."""
+    """Реализация ``Sensorium`` на обученных сетях одного субъекта.
+
+    Восприятие субъект выучил один, переводчик — вместе с участниками ``BODIES`` или, если он
+    новичок, против их готового формата. После обучения сети заморожены: встречи меняют биографию, а
+    не восприятие.
+    """
 
     def __init__(self, perception: _Perception, translator: _Translator, seed: int) -> None:
         self._perception = perception
@@ -122,6 +132,7 @@ class LearnedSensorium:
             return np.asarray(self._perception.sense(signal)[0].numpy(), np.float32)
 
     def encode(self, percept: Percept) -> Code:
+        """Почувствовать и пересказать внутреннее состояние в формате LCP."""
         with torch.no_grad():
             shared = self._translator.to_shared(torch.from_numpy(self.inner_state(percept)))
         return np.asarray(shared.numpy(), np.float32)

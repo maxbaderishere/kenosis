@@ -16,6 +16,8 @@ from kenosis.lexicon import look_up
 
 
 class Glossary(ModalScreen[None]):
+    """Словарь Плеромы с поиском по части имени."""
+
     BINDINGS: ClassVar[list[BindingType]] = [Binding("escape,f1", "dismiss", "Закрыть", priority=True)]
 
     def compose(self) -> ComposeResult:

@@ -14,7 +14,7 @@ from kenosis.observe.bond import Bond
 from kenosis.observe.depth import MEANING, bench
 from kenosis.observe.feed import is_speech
 from kenosis.observe.names import NAMES, distinct, new_name
-from kenosis.observe.ocean import RENEWED, TWO_RECORDS, Ocean, Setting
+from kenosis.observe.ocean import RENEWED, Ocean, Setting
 from kenosis.observe.pace import Pace, Rounds
 from kenosis.observe.voice import Memory, Voice
 from kenosis.qualia.adapter import Sensorium
@@ -30,6 +30,16 @@ Recruit = Callable[[str, str], Awaitable[tuple[Model, Sensorium]]]
 
 
 class Observation:
+    """Сеанс наблюдения: один мир, постоянный состав голосов и сменяющиеся океаны.
+
+    Голоса живут дольше океана. ``renew`` закрывает нынешний и вводит в следующий всех, кто не ушёл
+    сам. ``admit`` впускает новичка, пока остальные говорят. ``part`` выводит всех, даже если сцена
+    уже закрыта.
+
+    Оператор остаётся снаружи: он видит ленту и подаёт команды через ``Director``, но участником
+    сцены не становится.
+    """
+
     def __init__(self, stage: Stage, models: Sequence[Model], *, names: Sequence[str] = NAMES,
                  sensoria: Mapping[str, Sensorium] | None = None, recruit: Recruit | None = None,
                  ark: bool = False, pace: Pace = Pace(),
@@ -59,6 +69,7 @@ class Observation:
 
     @property
     def names(self) -> list[str]:
+        """Все участники сеанса, включая ушедших."""
         return list(self.voices)
 
     @property
@@ -68,18 +79,22 @@ class Observation:
 
     @property
     def ocean(self) -> Ocean:
+        """Нынешний океан."""
         return self.oceans[-1]
 
     @property
     def space(self) -> NullSpace:
+        """Сцена нынешнего океана."""
         return self.ocean.space
 
     @property
     def bond(self) -> Bond:
+        """Связь голосов в нынешнем океане."""
         return self.ocean.bond
 
     @property
     def can_admit(self) -> bool:
+        """Можно ли в этом сеансе впускать новичков."""
         return self._recruit is not None
 
     def reading(self) -> Reading:
@@ -130,6 +145,7 @@ class Observation:
             await self.finish()
 
     async def begin(self, rounds: Rounds | None = None) -> None:
+        """Показать журнал и состояние, проверить LCP и дать голосам слово."""
         self.stage.monitor(self.reading)
         self.ocean.show_journal()
         self.show_state()
@@ -137,6 +153,7 @@ class Observation:
         self.start_voices(rounds)
 
     def start_voices(self, rounds: Rounds | None = None) -> None:
+        """Запустить всех, кто находится в нынешнем океане."""
         self._talking = True
         for view in self.ocean.views:
             self._start_voice(view, rounds)
@@ -162,8 +179,7 @@ class Observation:
         self.world.directory.close(self.space.ref)
         await self.part()
         self._open_ocean()
-        if not self._ark:
-            self.space.inject(RENEWED)
+        self.space.inject(RENEWED)
         self.ocean.show_journal()
         if not self.staying:
             self.stage.note("Все участники ушли сами, поэтому океан пуст. Новичка приведёт /впустить.")
@@ -228,8 +244,6 @@ class Observation:
         ocean.enter(*self.staying)
         if self._setting.premise:
             ocean.space.inject(self._setting.premise)
-        if self._ark:
-            ocean.space.inject(TWO_RECORDS)
 
     def _start_voice(self, view: Presence, rounds: Rounds | None) -> None:
         voice = self.voices[view.who]

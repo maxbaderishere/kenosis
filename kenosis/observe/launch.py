@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 
 from kenosis.learning.sensorium import learned_sensorium
+from kenosis.language import Language
 from kenosis.llm import ChatModel, Model
 from kenosis.observe.casting import PACES, Casting, Voices, voiced_by
 from kenosis.observe.director import Director
@@ -34,7 +35,7 @@ async def observe_session(stage: Stage, voices: Voices = Voices.LOCAL, *, ark: b
 
 async def simulate(stage: Stage, plan: Plan, voices: Voices = Voices.LOCAL, *,
                    rounds: int | None = None, ask: Ask = keyboard, brains: Sequence[str] = (),
-                   model: str = "") -> bool:
+                   model: str = "", language: Language = Language.RUSSIAN) -> bool:
     """Провести сеанс по сценарию. С ``rounds`` ведущего нет, беседа заканчивается сама.
 
     Пределы берегут платные запросы, поэтому к Ollama они не относятся.
@@ -51,7 +52,7 @@ async def simulate(stage: Stage, plan: Plan, voices: Voices = Voices.LOCAL, *,
             raise ValueError("События по времени приходят только в сеансе с ведущим, уберите --rounds")
         pace = replace(pace, limit=rounds, endless=False)
     cast = plan.names
-    casting, slots = Casting(voices, ark=ark, model=model), assigned(brains, cast)
+    casting, slots = Casting(voices, ark=ark, model=model, language=language), assigned(brains, cast)
     models = [casting.voice(name, slots.get(name, "")) for name in cast]
     if voices is Voices.LOCAL:
         stage.note("Локальная демонстрация по правилам, без LLM.")

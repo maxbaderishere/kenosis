@@ -42,15 +42,19 @@ class Stage:
         self._write(text)
 
     def banner(self, title: str) -> None:
+        """Заголовок раздела."""
         self._write(f"\n═══ {title} ═══")
 
     def scene(self, title: str) -> None:
+        """Заголовок эпизода."""
         self._write(f"\n── {title} ──")
 
     def note(self, text: str) -> None:
+        """Пояснение с отступом."""
         self._write(f"  {text}")
 
     def log(self, level: Literal["INFO", "WARN", "ERROR", "CRITICAL"] | Level, text: str) -> None:
+        """Техническая строка с уровнем."""
         self.note(f"[{level}]   {text}")
 
     def status(self, text: str) -> None:
@@ -73,9 +77,11 @@ class Stage:
         """Подключить показания текущего сеанса. Обычному выводу приборы не нужны."""
 
     def say(self, who: str, text: str) -> None:
+        """Реплика внутри сценария, в кавычках. Живую беседу ведёт ``speech``."""
         self._write(f"  {who}: «{text}»")
 
     def rows(self, rows: Iterable[tuple[object, ...]]) -> None:
+        """Выровненная таблица."""
         listed = [[str(cell) for cell in row] for row in rows]
         widths = [max(map(len, column)) for column in zip(*listed, strict=True)]
         for row in listed:
@@ -83,5 +89,6 @@ class Stage:
             self._write(f"  {cells.rstrip()}")
 
     def audit(self, record: ActRecord) -> None:
+        """Исход акта и всё, что о нём можно установить по журналу."""
         self.note(f"Исход {record.outcome}. Что можно установить по журналу:")
         self.rows(("  •", f"[{f.standing}]", f.text) for f in explain(record))

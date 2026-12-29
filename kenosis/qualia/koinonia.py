@@ -35,7 +35,10 @@ SEPARABLE_MARGIN = 0.05  # проектный порог: настолько с�
 
 @dataclass(frozen=True, slots=True)
 class Impulse:
-    """Ответ субъекта на текущий момент мысли."""
+    """Ответ субъекта на текущий момент мысли.
+
+    ``own`` — что он вносит от себя, ``openness`` — насколько он открыт общей мысли.
+    """
 
     own: Array
     openness: float
@@ -43,7 +46,11 @@ class Impulse:
 
 @dataclass(frozen=True, slots=True)
 class Moment:
-    """Неизменяемый срез общей мысли, одинаковый для всех участников."""
+    """Неизменяемый срез общей мысли, одинаковый для всех участников.
+
+    ``strands`` — нить каждого участника. ``authorship`` показывает, из чьих вкладов она сложилась:
+    доли по каждой нити вместе дают единицу.
+    """
 
     index: int
     strands: Mapping[str, Array]
@@ -61,10 +68,25 @@ class Moment:
 
     @property
     def intensity(self) -> float:
+        """Средняя сила нитей. Около нуля мысль угасла."""
         return float(np.mean([np.linalg.norm(x) for x in self.strands.values()]))
 
 
 class Koinonia:
+    """Общее поле одной мысли, которую удерживают несколько субъектов.
+
+    KOINONIA — «общение, причастность»: область совместного переживания участников SYNAPSIS. Сама по
+    себе она ещё не субъект.
+
+    Каждый отвечает на момент (``respond``) в своём темпе, а ``advance`` переводит всех в следующий
+    сразу. Пока вклады различимы, это Q-4. Первый момент, где чья-то нить держится на чужом вкладе
+    почти так же, как на своём, — это Q-5 (``Moment.separable``).
+
+    Поле живёт само. ``leave`` убирает вклад участника, но не его след: при достаточной открытости
+    мысль продолжается, когда не осталось никого. На этом построен эпизод SYZYGIA. Устойчивость сети
+    — не доказательство, что в ней появился кто-то ещё.
+    """
+
     def __init__(
         self, members: Sequence[str], time: WorldTime, *, width: int = 16, seed: int = 0
     ) -> None:
@@ -86,6 +108,7 @@ class Koinonia:
 
     @property
     def held_by(self) -> frozenset[str]:
+        """Кто ещё вносит своё в эту мысль."""
         return frozenset(self.members) - self._absent
 
     def respond(self, who: str, impulse: Impulse) -> None:
@@ -102,6 +125,7 @@ class Koinonia:
         self._own[self.members.index(who)] = 0.0
 
     async def next_moment(self, after: int) -> Moment:
+        """Дождаться момента с номером больше ``after``."""
         async with self._changed:
             await self._changed.wait_for(lambda: self.present.index > after)
             return self.present
@@ -180,6 +204,7 @@ class Mind:
     tempo_ms: int = 30
 
     async def respond(self, moment: Moment) -> Impulse:
+        """Ответить на момент: внести своё и открыться тем шире, чем сильнее общая мысль."""
         await self.time.sleep(self.tempo_ms)
         others = [x for name, x in moment.strands.items() if name != self.who]
         # Сила общей мысли, 0…1: среднее по модулю значение чужих нитей.

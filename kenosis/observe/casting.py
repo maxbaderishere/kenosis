@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from enum import StrEnum
 
+from kenosis.language import Language
 from kenosis.llm import ChatModel, Model
 from kenosis.observe.demo import Demo
 from kenosis.observe.pace import Pace
@@ -38,17 +39,20 @@ PACES: Mapping[Voices, Pace] = {
 class Casting:
     """Назначает голоса по очереди или по явному выбору участника."""
 
-    def __init__(self, voices: Voices, *, ark: bool, model: str = "") -> None:
+    def __init__(self, voices: Voices, *, ark: bool, model: str = "",
+                 language: Language = Language.RUSSIAN) -> None:
         """``model``: модель Ollama для всех, кому не назначен слот."""
         if model and voices is not Voices.OLLAMA:
             raise ValueError("Выбрать модель по имени можно только для Ollama")
         self._voices = voices
         self._model_name = model
+        self._language = language
         self._ark = ark
         self._config = {} if voices is Voices.LOCAL else configuration()
         self._given = 0
 
     def voice(self, who: str, slot: str = "") -> Model:
+        """Выбрать модель участнику: названный слот или следующий по очереди."""
         self._check(who, slot)
         model = self._model(who, slot)
         self._given += 1
@@ -70,15 +74,16 @@ class Casting:
             return Demo(self._given == 0, self._ark, who)
         if self._voices is Voices.OLLAMA:
             if self._model_name and not slot:
-                return OllamaModel(self._model_name)
-            return ollama(slot or next(iter(OLLAMA_MODELS)), self._config)
+                return OllamaModel(self._model_name, self._language)
+            return ollama(slot or next(iter(OLLAMA_MODELS)), self._config, self._language)
         if self._voices in (Voices.LIVE, Voices.MIX):
             slots = MIX_SLOTS if self._voices is Voices.MIX else ("A", "B")
-            return remote(slot or slots[self._given % len(slots)], self._config)
-        return sonnet(self._config)
+            return remote(slot or slots[self._given % len(slots)], self._config, self._language)
+        return sonnet(self._config, self._language)
 
 
 def voiced_by(model: Model) -> str:
+    """Кто озвучивает участника, одной строкой для ведущего."""
     if isinstance(model, OllamaModel):
         return f"{model.model}, на этом компьютере"
     if not isinstance(model, ChatModel):

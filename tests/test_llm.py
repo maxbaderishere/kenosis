@@ -1,6 +1,5 @@
 import asyncio
 import json
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -68,7 +67,7 @@ def test_model_only_receives_supplied_view(raw: str, line: str | None) -> None:
         payload = json.loads(body)
         assert "reasoning" not in payload
         assert payload["model"] == "voice"
-        assert json.loads(payload["messages"][1]["content"]) == list(history)
+        assert json.loads(payload["messages"][1]["content"].partition("\n\n")[0]) == list(history)
         conn.close.assert_called_once()
 
 
@@ -94,13 +93,6 @@ def test_api_failure_is_not_silence(status: int) -> None:
             asyncio.run(voice.respond(("Я",)))
         assert "private" not in str(error.value)
         https.return_value.close.assert_called_once()
-
-
-def test_packaged_rules_match_the_document():
-    document = (Path(__file__).parents[1] / "NULL-SPACE-RULES.md").read_text(encoding="utf-8")
-    assert document.endswith(null_space_rules() + "\n") or document.endswith(null_space_rules())
-    assert null_space_rules().startswith("## Где ты находишься")
-    assert "TODO" not in null_space_rules()
 
 
 def test_both_models_get_rules_and_only_their_own_events(tmp_path, monkeypatch):
@@ -130,7 +122,7 @@ def test_both_models_get_rules_and_only_their_own_events(tmp_path, monkeypatch):
     assert len(requests) == 2
     for (system, user), name in zip(requests.values(), ("Альфа", "Бета"), strict=True):
         assert null_space_rules() in system["content"]
-        intro, *events = json.loads(user["content"])
+        intro, *events = json.loads(user["content"].partition("\n\n")[0])
         assert intro.startswith(f"Ты {name}.")
         assert len(events) == 24 and events[-1] == "Среда: Волна 39"
         assert "Telemetry" not in user["content"]

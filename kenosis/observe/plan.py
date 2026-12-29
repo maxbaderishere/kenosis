@@ -54,6 +54,16 @@ class Cue:
 
 @dataclass(frozen=True, slots=True)
 class Plan:
+    """Сценарий ведущего: с чего начинается симуляция. Чем она закончится, решают участники.
+
+    ``parts`` — состав и роли, ``premise`` — обстановка, ``things`` — предметы на сцене, ``cues`` —
+    события по времени, ``ceiling`` — потолок глубины, ``ark`` — разрешена ли голосам попытка
+    объяснить свой Ковчег.
+
+    Сценарий проверяет себя при создании, поэтому ошибка в файле и ошибка в окне выглядят одинаково:
+    ``PlanError`` с объяснением, что исправить.
+    """
+
     title: str = "Без названия"
     parts: tuple[Part, ...] = tuple(Part(name) for name in NAMES)
     premise: str = ""
@@ -97,20 +107,24 @@ class Plan:
 
     @property
     def names(self) -> tuple[str, ...]:
+        """Имена участников по порядку."""
         return tuple(part.name for part in self.parts)
 
     @property
     def setting(self) -> Setting:
+        """Та часть сценария, которая нужна каждому океану."""
         return Setting(
             " ".join(self.premise.split()), tuple((t.name, t.look) for t in self.things),
             {part.name: " ".join(part.role.split()) for part in self.parts if part.role.strip()},
         )  # fmt: skip
 
     def to_json(self) -> str:
+        """Текст файла, который удобно править руками."""
         return json.dumps(asdict(self), ensure_ascii=False, indent=2) + "\n"
 
     @classmethod
     def from_json(cls, text: str) -> Plan:
+        """Прочитать и проверить сценарий. Неизвестные поля считаются ошибкой."""
         try:
             raw = json.loads(text)
         except (ValueError, RecursionError) as error:
@@ -171,12 +185,14 @@ class PlanStore:
         return {path.stem: path for path in sorted(self._folder.glob("*.json"))}
 
     def load(self, path: Path) -> Plan:
+        """Открыть сценарий. Нечитаемый файл завершается ``PlanError``."""
         try:
             return Plan.from_json(path.read_text(encoding="utf-8-sig"))
         except (OSError, UnicodeDecodeError) as error:
             raise PlanError(f"Не удалось прочитать {path}: {error}") from error
 
     def path(self, title: str) -> Path:
+        """Где лежит сценарий с таким названием."""
         stem = re.sub(r"[^\w-]+", "-", title.strip()).strip("-_")
         if not stem:
             raise PlanError("В названии нужны буквы или цифры")

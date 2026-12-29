@@ -12,12 +12,14 @@ from textual.message import Message
 from textual.widgets import Button, Checkbox, Input, Label, OptionList, Select, Static, TextArea
 from textual.widgets.option_list import Option
 
+from kenosis.language import Language
 from kenosis.llm import ModelError
 from kenosis.observe.casting import Voices
 from kenosis.observe.depth import MEANING
 from kenosis.observe.plan import Cue, Part, Plan, PlanError, PlanStore, Thing
 from kenosis.ollama import OLLAMA_MODELS, installed
 from kenosis.qualia.terms import QLevel
+from kenosis.ui.dialogs import PlaceMenu, ThingDialog
 from kenosis.ui.rows import Column, Rows
 
 _LEVELS = [(f"{level}, {MEANING[level]}", int(level)) for level in QLevel if level is not QLevel.UNITY]
@@ -27,11 +29,15 @@ class PlanEditor(Horizontal):
     """Поля хранят черновик. Сценарием он становится только после проверки в ``Plan``."""
 
     class Launch(Message):
-        def __init__(self, plan: Plan, voices: Voices, model: str = "") -> None:
+        """Проверенный сценарий, который пора запустить, и выбранные для него голоса."""
+
+        def __init__(self, plan: Plan, voices: Voices, model: str = "",
+                     language: Language = Language.RUSSIAN) -> None:
             super().__init__()
             self.plan = plan
             self.voices = voices
             self.model = model  # только для Ollama. Пусто: модель по умолчанию
+            self.language = language
 
     def __init__(self, store: PlanStore) -> None:
         super().__init__(id="editor")
@@ -55,6 +61,8 @@ class PlanEditor(Horizontal):
             yield Select([(v.value, v) for v in Voices], value=Voices.LOCAL, allow_blank=False,
                          compact=True, id="voices")  # fmt: skip
             yield Select[str]([], prompt="Модель по умолчанию", compact=True, id="model")
+            yield Select([(f"Отвечают: {x.label}", x) for x in Language], value=Language.RUSSIAN,
+                         allow_blank=False, compact=True, id="language")
             yield Button("Сохранить", id="plan-save", compact=True, tooltip="Ctrl+S")
             yield Button("▶ Запустить", id="plan-run", compact=True, tooltip="F5")
         with Horizontal(id="plan-confirm"):
@@ -72,10 +80,12 @@ class PlanEditor(Horizontal):
                                     max_length=80, select_on_focus=False)
                         yield Label("Исходное окружение")
                         yield TextArea(id="plan-premise", compact=True, placeholder="Что видят участники при входе?")
+                        with Horizontal(classes="actions"):
+                            yield Button("Готовые окружения…", id="plan-place", compact=True)
                     yield Rows("Участники", (Column("Имя", 16), Column("Роль, знания и цели")),
                                "+ Участник", id="plan-parts")
                     yield Rows("Предметы на старте", (Column("Имя", 16), Column("Описание предмета")),
-                               "+ Предмет", id="plan-things")
+                               "+ Предмет", id="plan-things", dialog=self._new_thing)
                 with Vertical(classes="plan-column"):
                     yield Rows("События", (Column("Сек.", 8, digits=True), Column("Событие или команда")),
                                "+ Событие", id="plan-cues", hint="Время в секундах от начала сеанса")
@@ -101,6 +111,7 @@ class PlanEditor(Horizontal):
     # --- черновик ---
 
     async def open(self, plan: Plan | None = None, path: Path | None = None) -> None:
+        """Заполнить поля сценарием. Без него открывается пустой черновик."""
         self._opened = path
         title = self.query_one("#plan-title", Input)
         title.value = plan.title if plan else ""
@@ -142,15 +153,17 @@ class PlanEditor(Horizontal):
         )
 
     def launch(self) -> None:
+        """Проверить черновик и попросить приложение его запустить."""
         try:
             plan = self.draft()
         except PlanError as error:
             self._say(str(error), wrong=True)
         else:
             self._say("")
-            self.post_message(self.Launch(plan, self._voices, self._model))
+            self.post_message(self.Launch(plan, self._voices, self._model, self._language))
 
     def save(self) -> None:
+        """Проверить черновик и сохранить. Чужой файл с тем же именем не затирается."""
         try:
             plan = self.draft()
             own = self._opened is not None and self._opened == self._store.path(plan.title)
@@ -161,6 +174,20 @@ class PlanEditor(Horizontal):
         self._initial = self._snapshot()
         self.refresh_library()
         self._say(f"Сохранено в {self._opened}")
+
+    # --- окружение и предметы ---
+
+    def _new_thing(self) -> ThingDialog:
+        things, parts = (self.query_one(rows, Rows).values for rows in ("#plan-things", "#plan-parts"))
+        return ThingDialog(taken=[name for name, _ in things], subjects=[name for name, _ in parts])
+
+    @on(Button.Pressed, "#plan-place")
+    def _choose_place(self) -> None:
+        self.app.push_screen(PlaceMenu(), self._fill_place)
+
+    def _fill_place(self, premise: str | None) -> None:
+        if premise:
+            self.query_one("#plan-premise", TextArea).text = premise
 
     # --- голоса ---
 
@@ -173,6 +200,10 @@ class PlanEditor(Horizontal):
         chosen = self.query_one("#model", Select)
         return "" if self._voices is not Voices.OLLAMA or chosen.is_blank() else str(chosen.value)
 
+    @property
+    def _language(self) -> Language:
+        return Language(str(self.query_one("#language", Select).value))
+
     @on(Select.Changed, "#voices")
     def _voices_changed(self) -> None:
         """Модель выбирают только для Ollama, и предела запросов у неё нет."""
@@ -181,6 +212,7 @@ class PlanEditor(Horizontal):
             self._say("")  # прежняя ошибка Ollama больше не относится к делу
         self.query_one("#model").display = self.query_one("#plan-no-limit").display = own
         self.query_one("#plan-limit").display = not own
+        self.query_one("#language").display = self._voices is not Voices.LOCAL  # правила говорят только по-русски
         if own:
             self.run_worker(self._find_models(), group="models", exclusive=True)
 

@@ -13,6 +13,8 @@ Table = NDArray[np.float64]
 
 @dataclass(frozen=True, slots=True)
 class ServiceReply:
+    """Ответ службы: одно число и что оно означает."""
+
     name: str
     metric: str
     value: int | float
@@ -20,6 +22,13 @@ class ServiceReply:
 
 @dataclass(frozen=True, slots=True)
 class Service:
+    """Городская служба: узкая задача и собственная таблица наблюдений.
+
+    Служба считает и не осознаёт. Чужих данных она не видит, поэтому конфликта двух обязательств в
+    одиночку заметить не может. Служба, интерфейс и субъект — разные единицы учёта: SOPHIA отвечает
+    за образование, но это не отдельное «я».
+    """
+
     name: str
     domain: str
     columns: tuple[str, ...]
@@ -27,6 +36,7 @@ class Service:
     calculate: Callable[[Table], int | float]
 
     def respond(self, data: ArrayLike) -> ServiceReply:
+        """Проверить таблицу и рассчитать показатель службы."""
         rows = np.asarray(data, dtype=np.float64)
         if rows.shape == (0,):
             rows = rows.reshape(0, len(self.columns))

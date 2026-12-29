@@ -9,6 +9,12 @@ from importlib.resources import files
 
 @dataclass(frozen=True, slots=True)
 class Term:
+    """Одно имя из словаря Плеромы: термин, его расшифровка и смысл.
+
+    Расшифровка бывает не утверждена, тогда ``expansion`` равна ``None``. У одного имени может быть
+    несколько записей: у QUALIA их три, и ни одна не отменяет другую.
+    """
+
     name: str
     expansion: str | None  # None: буквенная расшифровка не утверждена
     meaning: str
@@ -18,6 +24,7 @@ class Term:
 
 
 def load_lexicon() -> tuple[Term, ...]:
+    """Прочитать весь словарь из ``data/lexicon.json`` в порядке файла."""
     text = files("kenosis").joinpath("data/lexicon.json").read_text(encoding="utf-8")
     return tuple(Term(raw["name"], raw["expansion"], raw["meaning"]) for raw in json.loads(text))
 

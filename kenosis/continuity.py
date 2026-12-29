@@ -16,6 +16,14 @@ from kenosis.subject import Memory
 
 
 class Loss(StrEnum):
+    """Четыре вида утраты (референс, §6.2). Они расходятся во времени и не следуют друг из друга.
+
+    * ``PHYSICAL_DEATH`` — утрачен физический носитель;
+    * ``AMNESIA`` — утрачен доступ к части или всей биографической памяти;
+    * ``PERSONALITY_DEATH`` — утрачена прежняя организация личности, её мотивы и реакции;
+    * ``THANATOS`` — прервалось само исходное «Я», даже если все данные воспроизведены.
+    """
+
     PHYSICAL_DEATH = "Physical death"
     AMNESIA = "Amnesia"
     PERSONALITY_DEATH = "Personality death"
@@ -24,7 +32,11 @@ class Loss(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Remains:
-    """Что известно о субъекте после происшествия. ``None`` означает «не установлено»."""
+    """Что известно о субъекте после происшествия. ``None`` означает «не установлено».
+
+    Поля отвечают на разные вопросы: цел ли носитель, доступна ли память, узнаваема ли личность.
+    Вопроса «остался ли это он» среди них нет: свидетельства, которое на него отвечает, не бывает.
+    """
 
     carrier: bool | None = None
     memory: bool | None = None
@@ -54,7 +66,10 @@ def losses(remains: Remains) -> dict[Loss, bool | None]:
 
 @dataclass(frozen=True, slots=True)
 class Span:
-    """Когда носитель исполнял субъекта. ``end=None``: исполняет до сих пор."""
+    """Когда носитель исполнял субъекта. ``end=None``: исполняет до сих пор.
+
+    Два таких интервала, исходного и нового носителя, — всё, что ``anathema`` знает о переносе.
+    """
 
     start: int
     end: int | None = None
@@ -65,6 +80,14 @@ class Span:
 
 
 class Transfer(StrEnum):
+    """Что запись переноса говорит о цепи исполнения. Удался ли сам перенос, она не решает.
+
+    Цель ANATHEMA — ``ONE_CHAIN``. ``GAP`` означает разрыв исполнения, ``INDEPENDENT_OVERLAP`` — что
+    продолжаются двое и цель не достигнута. При ``UNFINISHED`` исходный носитель ещё работает, при
+    ``NOT_CARRIED`` новый остановился раньше него. ``UNKNOWN``: носители работали одновременно, но
+    были ли они одним процессом, не установлено.
+    """
+
     ONE_CHAIN = "одна непрерывная цепь исполнения"
     UNFINISHED = "перенос не завершён"
     NOT_CARRIED = "новый носитель остановился раньше исходного"
@@ -100,13 +123,20 @@ def _sum(*seconds: float | None) -> float | None:
 
 
 class SoulLedger:
-    """Счёт прожитого (Soul·s). Прошлое до развилки принадлежит обоим, но считается один раз."""
+    """Счёт прожитого (Soul·s). Прошлое до развилки принадлежит обоим, но считается один раз.
+
+    После развилки 17 августа 2059 года оба Роберта Вильямса помнят одну и ту же жизнь. Каждый
+    вправе считать её своей (``remembered``), но в общий итог (``total``) она входит однократно.
+
+    Если часы линии хоть раз отказали, её итог и общий итог неизвестны и остаются ``None``.
+    """
 
     def __init__(self) -> None:
         self._own: dict[str, float | None] = {}
         self._inherited: dict[str, float | None] = {}
 
     def begin(self, soul_id: str) -> None:
+        """Завести историю, у которой нет прошлого до начала учёта."""
         self._open(soul_id, 0.0)
 
     def resurrectio(self, soul_id: str, new_id: str) -> None:
@@ -120,10 +150,12 @@ class SoulLedger:
         self._own[soul_id] = _sum(self._own[soul_id], seconds)
 
     def remembered(self, soul_id: str) -> float | None:
+        """Сколько прожитого линия помнит своим, вместе с унаследованным до развилки."""
         return _sum(self._inherited[soul_id], self._own[soul_id])
 
     @property
     def total(self) -> float | None:
+        """Сколько прожито всеми линиями вместе. Общее прошлое посчитано один раз."""
         return _sum(*self._own.values())
 
     def _open(self, soul_id: str, inherited: float | None) -> None:
@@ -143,7 +175,12 @@ def unexplained_soul_seconds(observers: int, seconds: float, registered: float) 
 
 @dataclass(frozen=True, slots=True)
 class Bisection:
-    """Компонент, выделенный CBE. Оценка автономности общих зависимостей не отменяет."""
+    """Компонент, выделенный CBE. Оценка автономности общих зависимостей не отменяет.
+
+    27 апреля 2069 года агента № 714 выделили при автономности 91,07 %. Общие зависимости памяти и
+    идентичности остались, и целостность Провиденс упала до 4,87 %. Поэтому ``separable`` смотрит на
+    зависимости, а не на процент.
+    """
 
     component: str
     autonomy: float
@@ -151,6 +188,7 @@ class Bisection:
 
     @property
     def separable(self) -> bool:
+        """Можно ли выделить компонент, никого не затронув: общих зависимостей нет."""
         return not self.shared_dependencies
 
 

@@ -24,6 +24,7 @@ from kenosis.world import World
 
 COLUMN = 26  # с этой позиции начинаются значения карточки
 ENVIRONMENT = "ENVIRONMENT"  # источник события, у которого нет автора внутри сцены
+OUTSIDER = "OUTSIDE VOICE"  # тот, кто обращается к участникам извне
 
 # Начало причины, с которой закрыт договор → строка ленты. Остальное — просто конец договора.
 _ENDINGS = {
@@ -55,14 +56,19 @@ def _letter(index: int) -> str:
 
 
 class NullJournal:
-    """Снимает время при получении события. Часы сцены могут стоять на паузе.
+    """Журнал дежурного: карточка, лента и сводка узла одного сеанса (референс, §13).
 
-    ``viewer`` — участник, которому журнал принадлежит: чужих событий в нём нет.
-    ``None`` — дежурный снаружи, ему видна вся телеметрия сеанса.
+    Карточка отвечает, что происходит сейчас. Лента показывает, в каком порядке менялось состояние.
+    Сводка узла — что продолжает работать, когда участники вышли.
 
-    Присутствие, договор, доступ к сцене и её наблюдаемая целостность показаны
-    раздельно. Журнал остаётся читаемым и после закрытия сцены. Диагноз ведущего
-    (``Supervisor``) сюда не попадает: видно только то, что доступно по телеметрии.
+    ``viewer`` — участник, которому журнал принадлежит: чужих событий в нём нет. ``None`` — дежурный
+    снаружи, ему видна вся телеметрия сеанса.
+
+    Присутствие, договор, доступ к сцене и её наблюдаемая целостность показаны раздельно. Журнал
+    остаётся читаемым и после закрытия сцены. Диагноз ведущего (``Supervisor``) сюда не попадает:
+    видно только то, что доступно по телеметрии.
+
+    Время снимается при получении события: часы сцены могут стоять на паузе.
     """
 
     def __init__(self, world: World, space: NullSpace, session: str, viewer: str | None) -> None:
@@ -97,7 +103,8 @@ class NullJournal:
         if event.actor != self.viewer and not self._concerns(event.audience):
             return
         self._last_scene = event.event_id.upper()
-        source = "SUBJECT_ID UNKNOWN" if event.common else (event.actor or ENVIRONMENT).upper()
+        nobody = OUTSIDER if event.outside else ENVIRONMENT
+        source = "SUBJECT_ID UNKNOWN" if event.common else (event.actor or nobody).upper()
         self.note(f"{self._last_scene} / {source}")
 
     def _entry(self, entry: Entry) -> None:
@@ -316,6 +323,7 @@ class NullJournal:
         return record.outcome if record.act.key in self._finished else "ADMITTED"
 
     def card(self) -> str:
+        """Карточка сеанса в Markdown."""
         record = self._latest_act(self._current())
         if record and self._status(record) == Outcome.IN_DOUBT:
             note = "Квитанций недостаточно для установления исхода. Повтор акта заблокирован."
@@ -326,10 +334,12 @@ class NullJournal:
     # --- лента и сводка целиком ---
 
     def heading(self) -> list[str]:
+        """Заголовок ленты: сеанс, место и начало отсчёта."""
         return [f"QUALIA EVENTS / {self.session}", self.location,
                 f"ELAPSED / SESSION START / COORDINATOR {self.start} ms"]
 
     def panel_lines(self) -> list[str]:
+        """Сводка узла: что известно о связях, кандидатах и остатке."""
         coordinator = self.world.coordinator
         ref = self.space.ref
         snapshot = self.world.registry.snapshot(
@@ -355,6 +365,7 @@ class NullJournal:
         ]  # fmt: skip
 
     def panel(self) -> str:
+        """Сводка узла в Markdown."""
         return _block(self.panel_lines(), "Счётчики относятся ко всему пространству."
                       " Координатор не выдаёт разрешение на освобождение ресурсов.")
 

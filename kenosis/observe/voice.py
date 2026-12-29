@@ -20,19 +20,31 @@ HISTORY = 24
 
 
 class Memory(deque[str]):
-    """Последние события голоса. ``news`` сообщает о новом с последнего запроса."""
+    """Последние события голоса. ``news`` сообщает о новом с последнего запроса.
+
+    Это окно, которое читает модель, а не биография субъекта: старое из него вытесняется, а прожитое
+    остаётся в ``Subject.biography``.
+    """
 
     def __init__(self) -> None:
         super().__init__(maxlen=HISTORY)
         self.news = asyncio.Event()
 
     def append(self, line: str) -> None:
+        """Запомнить событие и разбудить голос, если он ждал нового."""
         super().append(line)
         self.news.set()
 
 
 class Voice:
-    """Память, расход запросов и попытка /ark принадлежат голосу, а не океану."""
+    """Голос участника: слушает сцену, думает своей моделью и сам решает, говорить ли.
+
+    ``listen`` и ``talk`` — две задачи одного голоса. Пока модель думает, он продолжает слышать
+    остальных. Очереди между голосами нет.
+
+    Память, расход запросов и попытка /ark принадлежат голосу, а не океану, и переходят с ним в
+    следующий. Решение уйти окончательно до конца сеанса.
+    """
 
     def __init__(self, who: str, model: Model, stage: Stage, pace: Pace) -> None:
         self.who = who
@@ -48,6 +60,7 @@ class Voice:
         self._fault = ""
 
     async def listen(self, ocean: Ocean, view: Presence) -> None:
+        """Запоминать события сцены, пока голос в ней находится."""
         async for event in view:
             self.memory.append(ocean.heard(event, mine=view.mine(event)))
 
@@ -106,11 +119,13 @@ class Voice:
         return self._state is VoiceState.LEFT
 
     def reading(self, *, present: bool) -> MemberReading:
+        """Состояние голоса для приборной панели."""
         return MemberReading(self.who, self._state, present, self.calls, self._pace.limit,
                              self._silences, self._fault)
 
     @property
     def can_ask(self) -> bool:
+        """Остались ли у голоса запросы."""
         return self._pace.allows(self.calls)
 
     async def lend(self, history: tuple[str, ...]) -> str | None:

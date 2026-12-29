@@ -7,6 +7,7 @@ from collections.abc import Iterable, Mapping
 
 from dotenv import dotenv_values
 
+from kenosis.language import Language
 from kenosis.llm import DEEPSEEK, GEMINI, GPT, ChatModel
 
 _ROUTER = "https://openrouter.ai/api/v1"
@@ -22,13 +23,15 @@ SONNET = "anthropic/claude-sonnet-5.6"
 
 
 def configuration() -> dict[str, str]:
+    """Настройки из ``.env``. Переменные окружения важнее."""
     values = dotenv_values(".env", encoding="utf-8-sig", interpolate=False)
     config = {k: v for k, v in values.items() if v is not None}
     config.update(os.environ)
     return config
 
 
-def remote(slot: str, config: Mapping[str, str]) -> ChatModel:
+def remote(slot: str, config: Mapping[str, str], language: Language = Language.RUSSIAN) -> ChatModel:
+    """Модель из слота. Свой адрес требует и своей модели, и своего ключа."""
     prefix = f"KENOSIS_{slot}_"
     base, default_model, variable = PROVIDERS[slot]
     url = config.get(prefix + "URL", base).strip().rstrip("/")
@@ -41,15 +44,16 @@ def remote(slot: str, config: Mapping[str, str]) -> ChatModel:
         key = config.get(variable, "").strip()
         if not key:
             raise ValueError(f"Для --live нужен {variable} или {prefix}KEY")
-    return ChatModel(url, model, key)
+    return ChatModel(url, model, key, language)
 
 
-def sonnet(config: Mapping[str, str]) -> ChatModel:
+def sonnet(config: Mapping[str, str], language: Language = Language.RUSSIAN) -> ChatModel:
+    """Claude Sonnet через OpenRouter."""
     url, _, variable = PROVIDERS["B"]
     key = config.get(variable, "").strip()
     if not key:
         raise ValueError(f"Для Claude Sonnet нужен {variable}")
-    return ChatModel(url, SONNET, key)
+    return ChatModel(url, SONNET, key, language)
 
 
 def assigned(assignments: Iterable[str], names: Iterable[str]) -> dict[str, str]:

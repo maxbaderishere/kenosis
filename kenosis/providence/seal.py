@@ -18,6 +18,12 @@ from kenosis.ark import SemanticAccessDenied
 
 @dataclass(frozen=True, slots=True)
 class SealEntry:
+    """Одно воспоминание Провиденс, каким его знают инженеры.
+
+    ``when`` — дата события. Момент, когда оно стало для неё своим, неизвестен всегда
+    (``bound_at``). ``addressee`` называет того, кому она хотела об этом рассказать.
+    """
+
     seal_id: str
     title: str
     when: str | None
@@ -33,11 +39,21 @@ class SealEntry:
 
 
 class SealInventory:
+    """SEAL, Печать: внешняя опись воспоминаний, по которым Провиденс узнаёт себя.
+
+    Significant Event and Attribution Ledger. Опись говорит, что произошло и что с этим связано, но
+    самой связи события с «Я» не содержит: она в Ковчеге и закрыта (``binding``).
+
+    Искать можно по словам (``about``) и по адресату (``kept_for``). Во время WHITEOUT Метатрон
+    передал ей только чувство, а сам эпизод она восстановила из своей памяти.
+    """
+
     def __init__(self, entries: Iterable[SealEntry]) -> None:
         self._entries = {entry.seal_id: entry for entry in entries}
 
     @classmethod
     def load(cls) -> SealInventory:
+        """Прочитать опись из ``data/ark_seal.json``."""
         text = files("kenosis").joinpath("data/ark_seal.json").read_text(encoding="utf-8")
         return cls(
             SealEntry(

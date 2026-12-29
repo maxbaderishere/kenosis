@@ -10,10 +10,13 @@ from textual.widgets import Button, Digits, Input, OptionList, RichLog, Select, 
 
 from kenosis.app import IDLE, KenosisApp
 from kenosis.cli import main
+from kenosis.language import Language
 from kenosis.llm import ModelError
 from kenosis.observe.casting import Voices
+from kenosis.observe.places import PLACES
 from kenosis.observe.plan import Cue, Part, Plan, PlanStore, Thing
 from kenosis.ui.console import CommandMenu
+from kenosis.ui.dialogs import PlaceMenu, ThingDialog
 from kenosis.ui.editor import PlanEditor
 
 HARBOR = Plan("Гавань", premise="Туман над водой.", things=(Thing("маяк", "тёмный"),))
@@ -48,7 +51,7 @@ def percent(app):
 
 def things(app):
     options = app.query_one("#things", OptionList).options
-    return [option.id for option in options[1:]]
+    return [option.id for option in options if option.id]
 
 
 def warnings(app):
@@ -71,8 +74,17 @@ async def enter(pilot, text):
 
 async def press(pilot, selector):
     """Нажать кнопку, даже если она ниже видимой части."""
-    pilot.app.query_one(selector, Button).press()
+    pilot.app.screen.query_one(selector, Button).press()
     await pilot.pause()
+
+
+async def add_thing(pilot, button, name, look):
+    """Открыть окно предмета, заполнить его и подтвердить."""
+    await press(pilot, button)
+    await until(pilot, lambda: isinstance(pilot.app.screen, ThingDialog))
+    pilot.app.screen.query_one("#thing-name", Input).value = name
+    pilot.app.screen.query_one("#thing-look", TextArea).text = look
+    await press(pilot, "#thing-apply")
 
 
 @pytest.fixture
@@ -134,9 +146,11 @@ def test_plan_is_built_and_saved(use, tmp_path):
     async def play(app, pilot):
         await press(pilot, "#plan-new")
         app.query_one("#plan-title", Input).value = "Маяк"
-        await press(pilot, "#plan-things .add")
+        await add_thing(pilot, "#plan-things .add", "фонарь", "горит")
+        await until(pilot, lambda: len(app.query("#plan-things Row")) == 1)
         name, look = app.query("#plan-things Input").results(Input)
-        name.value, look.value = "Ковчег", "сундук"
+        assert (name.value, look.value) == ("фонарь", "горит")
+        name.value, look.value = "Ковчег", "сундук"  # строку можно править и на месте
         await pilot.press("f5")
         await pilot.pause()
         assert "не представима" in message(app) and app._lines is None  # не запущено
@@ -246,8 +260,8 @@ def test_ollama_offers_installed_models_and_has_no_limit(use, monkeypatch):
     monkeypatch.setattr("kenosis.ui.editor.installed", lambda: found)
     runs = []
 
-    async def record(stage, plan, voices, *, ask, model):
-        runs.append((voices, model))
+    async def record(stage, plan, voices, *, ask, model, language):
+        runs.append((voices, model, language))
 
     monkeypatch.setattr("kenosis.app.simulate", record)
 
@@ -259,15 +273,17 @@ def test_ollama_offers_installed_models_and_has_no_limit(use, monkeypatch):
         await until(pilot, lambda: not model.is_blank())
         assert model.display and model.value == "qwen3.5:4b" and not limit.display
         assert app.query_one("#plan-no-limit").display
-        model.value = "other:1b"
+        language = app.query_one("#language", Select)
+        assert language.display and language.value == Language.RUSSIAN
+        model.value, language.value = "other:1b", Language.ENGLISH
         await pilot.pause()
         app.query_one(PlanEditor).launch()
         await until(pilot, lambda: len(runs) == 1)
         voices.value = Voices.LOCAL
-        await until(pilot, lambda: not model.display and limit.display)
+        await until(pilot, lambda: not model.display and limit.display and not language.display)
         app.query_one(PlanEditor).launch()
         await until(pilot, lambda: len(runs) == 2)
-        assert runs == [(Voices.OLLAMA, "other:1b"), (Voices.LOCAL, "")]
+        assert runs == [(Voices.OLLAMA, "other:1b", Language.ENGLISH), (Voices.LOCAL, "", Language.ENGLISH)]
 
     use(play)
 
@@ -306,29 +322,85 @@ def test_objects_are_edited_while_voices_talk(use):
     async def play(app, pilot):
         await launch(app, pilot)
         assert things(app) == ["маяк"]
-        name, look = app.query_one("#thing-name", Input), app.query_one("#thing-look", Input)
-        name.value, look.value = "Старый Фонарь", "горит"
-        await press(pilot, "#apply-thing")
+        await add_thing(pilot, "#add-thing", "Старый Фонарь", "горит:\nровно")
         await until(pilot, lambda: things(app) == ["маяк", "старый фонарь"])
-        assert "Появляется предмет «старый фонарь»: горит" in talk(app)
-        assert not name.value and not look.value  # поля готовы для следующего
+        assert "Среда: Появляется предмет «старый фонарь»: горит: ровно" in talk(app)
 
         listed = app.query_one("#things", OptionList)
         listed.focus()
-        listed.highlighted = 1
+        listed.highlighted = 0
         await pilot.press("enter")
-        assert name.value == "маяк" and name.disabled and look.value == "тёмный" and look.has_focus
-        look.value = "светит"
-        await pilot.press("enter")
-        await until(pilot, lambda: "Теперь «маяк»: светит" in talk(app))
+        await until(pilot, lambda: isinstance(app.screen, ThingDialog))
+        name, look = app.screen.query_one("#thing-name", Input), app.screen.query_one("#thing-look", TextArea)
+        assert name.value == "маяк" and name.disabled and look.text == "тёмный" and look.has_focus
+        await pilot.press(*", спит", "enter")
+        await until(pilot, lambda: "Теперь «маяк»: тёмный, спит" in talk(app))
+        app.query_one("#replace-place").focus()
+        await pilot.press("delete")  # в стороне от списка клавиша ничего не удаляет
         await press(pilot, "#remove-thing")
         await until(pilot, lambda: things(app) == ["старый фонарь"])
-        assert not name.disabled and app.query_one("#remove-thing").disabled
-
         listed.focus()
-        listed.highlighted = 1
         await pilot.press("delete")
         await until(pilot, lambda: not things(app))
+        assert app.query_one("#remove-thing").disabled and app.query_one("#edit-thing").disabled
+
+    use(play)
+
+
+@pytest.mark.parametrize(("name", "look", "reason"), [
+    ("", "горит", "Укажите название"), ("стол", " ", "как предмет выглядит"), ("Маяк", "второй", "уже есть"),
+    ("Альфа", "двойник", "субъект"), ("Ковчег", "сундук", "не представима"), ("стол", "а" * 201, "длиннее 200"),
+])  # fmt: skip
+def test_impossible_object_is_explained_in_its_dialog(use, name, look, reason):
+    async def play(app, pilot):
+        for add in ("#plan-things .add", "#add-thing"):  # сценарий и идущая сцена
+            if add == "#add-thing":
+                await launch(app, pilot)
+            await add_thing(pilot, add, name, look)
+            dialog = app.screen
+            assert isinstance(dialog, ThingDialog)
+            assert reason in str(dialog.query_one("#thing-error", Static).render())
+            assert dialog.query_one("#thing-look", TextArea).text == look  # введённое не пропало
+            await pilot.press("escape")
+            await until(pilot, lambda: len(app.screen_stack) == 1)
+        assert things(app) == ["маяк"] and app.query_one(PlanEditor).draft() == HARBOR
+
+    use(play)
+
+
+def test_ready_environment_is_chosen_for_the_plan_and_for_the_scene(use):
+    async def play(app, pilot):
+        await press(pilot, "#plan-place")
+        await until(pilot, lambda: isinstance(app.screen, PlaceMenu))
+        await pilot.press("down", "enter")
+        await until(pilot, lambda: app.query_one("#plan-premise", TextArea).text == PLACES[1].premise)
+        await launch(app, pilot)
+        assert f"Среда: {PLACES[1].premise[:20]}" in talk(app)
+        await press(pilot, "#choose-place")
+        await until(pilot, lambda: isinstance(app.screen, PlaceMenu))
+        await pilot.press("down", "down", "enter")
+        area = app.query_one("#environment", TextArea)
+        await until(pilot, lambda: area.text == PLACES[2].premise)
+        assert "Окружение изменилось" not in talk(app)  # пока только в поле
+        await pilot.press("enter")
+        await until(pilot, lambda: "Среда: Окружение изменилось" in talk(app))
+
+    use(play)
+
+
+def test_ready_environments_are_valid_and_distinct():
+    assert len({place.title for place in PLACES}) == len({place.premise for place in PLACES}) == len(PLACES)
+    assert all(Plan(premise=place.premise).setting.premise == place.premise for place in PLACES)
+
+
+def test_director_speaks_as_a_separate_voice(use):
+    async def play(app, pilot):
+        await launch(app, pilot)
+        await enter(pilot, "Кто здесь?")
+        await until(pilot, lambda: "Голос извне: Кто здесь?" in talk(app))
+        await until(pilot, lambda: "Слышу тебя, но не вижу" in talk(app))
+        await enter(pilot, "/событие Пошёл снег.")
+        await until(pilot, lambda: "Среда: Пошёл снег." in talk(app))
 
     use(play)
 
@@ -352,17 +424,16 @@ def test_environment_is_replaced_and_restored(use):
 def test_readings_do_not_erase_unfinished_edits(use):
     async def play(app, pilot):
         await launch(app, pilot)
-        area, name = app.query_one("#environment", TextArea), app.query_one("#thing-name", Input)
+        area = app.query_one("#environment", TextArea)
         area.focus()
         area.move_cursor(area.document.end)
         await pilot.press(*" Ночь")
-        cursor, name.value = area.cursor_location, "сту"
+        cursor = area.cursor_location
         await enter(pilot, "/создать стол: белый")
         await enter(pilot, "/окружение Лес")
         await until(pilot, lambda: "Теперь здесь: Лес" in talk(app) and "стол" in things(app))
         await asyncio.sleep(1.2)  # за это время показания обновятся несколько раз
         assert area.text == f"{HARBOR.premise} Ночь" and area.cursor_location == cursor
-        assert name.value == "сту"
 
     use(play)
 
@@ -372,10 +443,7 @@ def test_refused_edit_is_shown_over_the_window(use):
         await launch(app, pilot)
         await enter(pilot, "/создать маяк: второй")
         await until(pilot, lambda: "уже есть" in warnings(app))
-        app.query_one("#thing-name", Input).value = "Ковчег"
-        app.query_one("#thing-look", Input).value = "сундук"
-        await press(pilot, "#apply-thing")
-        assert "не представима" in warnings(app) and things(app) == ["маяк"]
+        assert things(app) == ["маяк"]
 
     use(play)
 

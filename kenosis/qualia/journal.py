@@ -16,7 +16,11 @@ from kenosis.signals import Signal
 
 
 class SessionPhase(StrEnum):
-    """Где находится сеанс. Доступ к сцене и её целостность сюда не входят."""
+    """Где находится сеанс. Доступ к сцене и её целостность сюда не входят.
+
+    Согласование, калибровка и открытый контакт сменяют друг друга для каждого договора.
+    ``DRAINING`` и ``CLOSED`` относятся ко всему сеансу, и обратного пути из них нет.
+    """
 
     NEGOTIATING = "NEGOTIATING"
     CALIBRATING = "CALIBRATING"
@@ -27,17 +31,23 @@ class SessionPhase(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Proposed:
+    """Договор предложен. Согласий в нём ещё нет."""
+
     terms: Terms
 
 
 @dataclass(frozen=True, slots=True)
 class Consented:
+    """Участник согласился на эту редакцию."""
+
     grant: GrantKey
     by: str
 
 
 @dataclass(frozen=True, slots=True)
 class Opened:
+    """Согласились все, калибровка пройдена: акты возможны."""
+
     grant: GrantKey
 
 
@@ -50,18 +60,24 @@ class Imposed:
 
 @dataclass(frozen=True, slots=True)
 class Admitted:
+    """Акту разрешено начаться (ADMIT). Состоялся ли он, отсюда не следует."""
+
     act: Act
     at: int
 
 
 @dataclass(frozen=True, slots=True)
 class Dispatched:
+    """Допуск отправлен участнику. С этой записи повтор запрещён."""
+
     act: ActKey
     to: str
 
 
 @dataclass(frozen=True, slots=True)
 class Received:
+    """От участника пришла квитанция."""
+
     act: ActKey
     receipt: Receipt
 
@@ -77,6 +93,8 @@ class Ended:
 
 @dataclass(frozen=True, slots=True)
 class IncidentRaised:
+    """Зарегистрирован инцидент QX. Его ограничения действуют до конца сеанса."""
+
     session_id: str
     incident: Incident
 
@@ -90,6 +108,8 @@ class Withdrawn:
 
 @dataclass(frozen=True, slots=True)
 class SessionDraining:
+    """Сеанс завершается: новых актов нет, начатые останавливаются."""
+
     session_id: str
     reason: str
 
@@ -109,6 +129,12 @@ Entry = (
 
 @dataclass(slots=True)
 class GrantRecord:
+    """Что журнал знает о договоре. Вычисляется из записей и вручную не меняется.
+
+    ``spent`` — сколько актов уже допущено, ``ended`` — причина закрытия или ``None``, пока договор
+    действует. ``imposed`` отмечает договор, который открыл ведущий без согласия участников.
+    """
+
     terms: Terms
     consents: set[str] = field(default_factory=set)
     opened: bool = False
@@ -119,6 +145,8 @@ class GrantRecord:
 
 @dataclass(slots=True)
 class ActRecord:
+    """Что журнал знает об акте: когда допущен, кому отправлен и кто что ответил."""
+
     act: Act
     admit_index: int
     admitted_at: int
@@ -127,6 +155,7 @@ class ActRecord:
     withdrawn: bool = False
 
     def status_of(self, who: str) -> ReceiptStatus:
+        """Ответ участника. Пока квитанции нет, он неизвестен."""
         if self.withdrawn:
             return ReceiptStatus.NOT_APPLIED
         receipt = self.receipts.get(who)
@@ -146,6 +175,16 @@ class ActRecord:
 
 
 class Journal:
+    """Последовательность записей и состояние, которое из неё следует.
+
+    ``append`` — единственный способ что-то изменить. Записи не правятся и не удаляются, номер
+    записи задаёт общий порядок событий. Чтобы восстановить состояние после сбоя, достаточно
+    прочитать те же записи ещё раз.
+
+    Содержимого опыта здесь нет: только кто, на что согласился, что допущено и какие пришли
+    квитанции. Доказать по журналу, что переживание было общим, нельзя.
+    """
+
     def __init__(self, entries: Iterable[Entry] = ()) -> None:
         self._entries: list[Entry] = []
         self.on_entry: Signal[Entry] = Signal()
@@ -158,6 +197,7 @@ class Journal:
 
     @property
     def entries(self) -> tuple[Entry, ...]:
+        """Все записи по порядку."""
         return tuple(self._entries)
 
     def append(self, entry: Entry) -> int:

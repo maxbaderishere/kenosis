@@ -28,6 +28,8 @@ class Order(Message):
 
 @dataclass(frozen=True, slots=True)
 class Command:
+    """Пункт меню и строка, которую он отправит."""
+
     label: str
     line: str
     about: str
@@ -43,6 +45,7 @@ _GROUPS = (
         Command("Беседа целиком", "/беседа", "всё, что говорили в этом океане"),
     )),
     ("Испытать", (
+        Command("Событие среды…", "/событие ", "допишите, что произошло. Придёт от среды", draft=True),
         Command("Раскол", "/раскол", "две версии воды под одним номером"),
         Command("Телеметрия", "/телеметрия", "потерять телеметрию или вернуть её"),
         Command("Сверить", f"/сверить {CALM}", "согласовать воду и снять изоляцию"),
@@ -59,6 +62,8 @@ _GROUPS = (
 
 
 class CommandMenu(ModalScreen[Command | None]):
+    """Меню команд ведущего. Возвращает выбранный пункт, исполняет его не само."""
+
     BINDINGS: ClassVar[list[BindingType]] = [Binding("escape,f6", "dismiss", "Закрыть")]
 
     def compose(self) -> ComposeResult:

@@ -25,10 +25,17 @@ class Script:
 
     async def choose(self, persona: str, history: tuple[str, ...],
                      tools: list[dict[str, object]]) -> Action:
+        """Взять следующее действие сценария. Когда они кончились, молчать."""
         return next(self.actions, ("silence", {}))
 
 
 class Player:
+    """Участник игры: персонаж, тот, кто за него выбирает, и личная память.
+
+    ``history`` хранит последние события и вытесняет старые, ``notes`` живут до конца игры.
+    Остальные участники их не видят.
+    """
+
     def __init__(self, character: Character, brain: Brain) -> None:
         self.character = character
         self.brain = brain
@@ -36,15 +43,26 @@ class Player:
         self.notes: list[str] = []
 
     def remember(self, text: str) -> str:
+        """Сохранить заметку для себя."""
         self.notes.append(text)
         return "Записано."
 
     def recall(self, query: str) -> str:
+        """Найти среди своих заметок до пяти последних подходящих."""
         matches = [note for note in self.notes if query.casefold() in note.casefold()]
         return " | ".join(matches[-5:]) or "Совпадений нет."
 
 
 class Game:
+    """Пошаговая игра по одному сюжету в собственном мире.
+
+    Здесь участники ходят по очереди: так удобнее тратить запросы к моделям. В остальной симуляции
+    очереди нет, см. ``kenosis.observe``. Договоров QUALIA в игре не заключают, общение идёт словами
+    и предметами.
+
+    Уйти можно в любой момент без чужого согласия, но вернуться до конца игры уже нельзя.
+    """
+
     def __init__(self, story: Story, characters: Mapping[str, type[Character]],
                  brains: Mapping[str, Brain], stage: Stage, *, max_calls: int = MAX_CALLS) -> None:
         self.stage = stage
@@ -112,6 +130,7 @@ class Game:
         return tools
 
     async def turn(self, who: str) -> None:
+        """Один ход: действия до реплики, молчания или ухода, но не больше ``max_calls``."""
         player = self.players[who]
         role = (f"Ты {who}. {player.character.persona}\nУчастники: {', '.join(self.story.cast)}."
                 f"\n{self.story.premise}")
@@ -138,6 +157,7 @@ class Game:
         self.stage.log("WARN", f"{who} исчерпал запросы на ход.")
 
     async def run(self, rounds: int) -> str | None:
+        """Сыграть до развязки или до конца раундов. ``None``: развязка осталась открытой."""
         if not 1 <= rounds <= 10:
             raise ValueError("Число раундов должно быть от 1 до 10")
         self.stage.scene(self.story.title)
@@ -167,6 +187,7 @@ class Game:
 
 async def play_session(story: Story, stage: Stage, rounds: int, live: bool,
                        assignments: list[str], *, mix: bool = False) -> str | None:
+    """Собрать состав и модели для сюжета и сыграть его."""
     from kenosis.characters import CHARACTERS
 
     brains: dict[str, Brain] = {}

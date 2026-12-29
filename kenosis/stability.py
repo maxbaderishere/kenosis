@@ -26,6 +26,8 @@ _ABLE: Mapping[VoiceState, float] = {
 
 @dataclass(frozen=True, slots=True)
 class Factor:
+    """Одно условие стабильности: его вес, выполненная доля и причина словами."""
+
     name: str
     weight: int
     share: float  # от 0 до 1
@@ -33,15 +35,22 @@ class Factor:
 
     @property
     def points(self) -> int:
+        """Сколько процентов это условие вносит в итог."""
         return round(self.weight * self.share)
 
 
 @dataclass(frozen=True, slots=True)
 class Stability:
+    """Сводный показатель, разложенный на условия: сцена, контроль, голоса.
+
+    Это прибор ведущего, а не свойство мира. Участники его не видят, и на события он не влияет.
+    """
+
     factors: tuple[Factor, ...]
 
     @property
     def percent(self) -> int:
+        """Итог в процентах: сумма вкладов всех условий."""
         return sum(factor.points for factor in self.factors)
 
 

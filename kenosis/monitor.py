@@ -25,6 +25,8 @@ class VoiceState(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class MemberReading:
+    """Состояние одного голоса: присутствует ли он, чем занят и сколько запросов потратил."""
+
     name: str
     state: VoiceState
     present: bool
@@ -36,6 +38,8 @@ class MemberReading:
 
 @dataclass(frozen=True, slots=True)
 class ThingReading:
+    """Предмет сцены, каким он показан ведущему."""
+
     name: str
     version: int
     look: str
@@ -44,6 +48,12 @@ class ThingReading:
 
 @dataclass(frozen=True, slots=True)
 class Reading:
+    """Показания всего сеанса на один момент.
+
+    ``integrity`` — правда о сцене, ``observed`` — то, что видно по телеметрии. Ведущему нужны обе:
+    по их расхождению видно, что участникам известно не всё.
+    """
+
     space: str
     access: str
     integrity: str

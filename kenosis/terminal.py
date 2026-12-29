@@ -12,6 +12,7 @@ Ask = Callable[[], Awaitable[str | None]]  # следующая строка в�
 
 
 async def keyboard() -> str | None:
+    """Прочитать строку с клавиатуры. ``None``: ввод закончился."""
     try:
         return await asyncio.to_thread(input)
     except EOFError:
@@ -62,6 +63,7 @@ def _line(line: str) -> str:
 
 
 def colorize(text: str) -> str:
+    """Раскрасить строку для терминала."""
     return "\n".join(_line(line) for line in text.split("\n"))
 
 

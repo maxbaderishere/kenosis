@@ -37,12 +37,12 @@ def test_external_event_during_parallel_dialogue():
         a, b = Voice(), Voice()
         output = []
         session = Observation(Stage(output.append), (a, b), pace=Pace(0, 3))
-        steps = iter(["Снег", "/журнал", "/выход"])
+        steps = iter(["/событие Снег", "/журнал", "/выход"])
 
         async def ask():
             step = next(steps)
             assert session.space.members == frozenset(NAMES)
-            if step == "Снег":
+            if step == "/событие Снег":
                 await asyncio.gather(a.started.wait(), b.started.wait())
             else:
                 release.set()
@@ -186,7 +186,7 @@ def test_operator_keeps_the_log_after_collapse():
             return step
 
         await asyncio.wait_for(Director(session).run(ask), 2)
-        assert any("Событие не попало в сцену" in line for line in output)
+        assert any("Участники вас не услышали" in line for line in output)
         assert any("```text" in line and "ENTER-1 / АЛЬФА" in line for line in output)
 
     asyncio.run(check())
@@ -260,7 +260,7 @@ def test_new_ocean_keeps_memory_and_request_budget():
     voices = (Remembering(), Remembering())
     session, told = play_commands("/раскрытие", "Снег", "/раскол", "/новый", "/ведущий",
                                   voices=voices, limit=3)
-    assert "Событие не попало" in told["Снег"] and "/новый" in told["/раскол"]
+    assert "не услышали" in told["Снег"] and "/новый" in told["/раскол"]
     assert session.space.ref.generation == 2 and session.space.integrity is Integrity.INTACT
     assert "SUPERVISOR / OBS/OCEAN#1" in told["/ведущий"]  # журнал пережил сцену
     for voice in voices:
@@ -274,9 +274,10 @@ def test_events_of_the_old_ocean_are_remembered_in_the_new_one():
             return None
 
     voices = (Attentive(), Attentive())
-    play_commands("Снег", "/раскрытие", "/новый", voices=voices, limit=50)
+    play_commands("/событие Снег", "Вы здесь?", "/раскрытие", "/новый", voices=voices, limit=50)
     for voice in voices:
         assert "Среда: Снег" in voice.history
+        assert "Голос извне: Вы здесь?" in voice.history  # ведущий не участник и не среда
         assert "Среда: Открылся новый океан. Берег выглядит знакомо." in voice.history
 
 
@@ -338,11 +339,12 @@ def test_ark_is_unrepresentable_for_both():
                               ark=True, pace=Pace(0, 2))
 
         async def ask():
-            while len(session.space.events) < 7:
+            while len(session.space.events) < 6:
                 await asyncio.sleep(0)
             return None
 
         await asyncio.wait_for(Director(session).run(ask), 2)
         assert {e.actor for e in session.space.events if "непредставимое" in e.description} == set(NAMES)
+        assert not any("записи" in e.description for e in session.space.events)  # среда опыт не подсказывает
 
     asyncio.run(check())

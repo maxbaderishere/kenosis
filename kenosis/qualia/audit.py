@@ -12,6 +12,12 @@ from kenosis.subject import Memory
 
 
 class Standing(StrEnum):
+    """Статус утверждения: откуда мы это знаем (SPEC, §2).
+
+    Наблюдение подтверждает запись или квитанция. Аксиому принял автор мира, внутри романа её не
+    проверить. Всё остальное неизвестно и так и называется.
+    """
+
     OBSERVED = "наблюдение"
     AXIOM = "аксиома мира"
     UNKNOWN = "неизвестно"
@@ -19,6 +25,8 @@ class Standing(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Finding:
+    """Одно утверждение об акте вместе с его статусом."""
+
     standing: Standing
     text: str
 
@@ -47,7 +55,11 @@ def explain(record: ActRecord) -> list[Finding]:
 
 @dataclass(frozen=True, slots=True)
 class SoulSeconds:
-    """Прожитое время. Если часы хоть одного участника молчат, итог неизвестен."""
+    """Прожитое время. Если часы хоть одного участника молчат, итог неизвестен.
+
+    Душа-секунда — субъективная секунда одного наблюдателя. Один общий акт считается у каждого
+    участника отдельно. ``known`` хранит то, что удалось сосчитать, даже когда итога нет.
+    """
 
     acts: int
     participants: int
@@ -56,10 +68,12 @@ class SoulSeconds:
 
     @property
     def total(self) -> float | None:
+        """Итог в душа-секундах. ``None``: чьи-то часы промолчали."""
         return self.known if self.complete else None
 
 
 def soul_seconds(records: Iterable[ActRecord]) -> SoulSeconds:
+    """Сложить прожитое по квитанциям. Точно не состоявшееся участие не считается."""
     listed = [r for r in records]
     felt = [
         receipt.felt_ms if (receipt := r.receipts.get(who)) else None
@@ -78,7 +92,11 @@ def misattributed(memory: Memory, journal: Journal) -> bool:
 
 
 class Hypothesis(StrEnum):
-    """Чем может оказаться лишний кандидат."""
+    """Чем может оказаться лишний кандидат.
+
+    Первые три версии проверка способна опровергнуть. Четвёртую, «отдельный субъект», нельзя ни
+    опровергнуть, ни доказать, см. ``still_possible``.
+    """
 
     DUPLICATE = "дубликат записи"
     LATE_REPLY = "запоздалый ответ исходного участника"

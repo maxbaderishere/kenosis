@@ -30,14 +30,20 @@ class WorldTime:
 
     @property
     def now(self) -> int:
+        """Миллисекунды с создания мира."""
         return round((self._loop.time() - self._origin) * 1000)
 
     async def sleep(self, ms: float) -> None:
+        """Подождать внешнее время. Остальные задачи мира при этом живут."""
         await asyncio.sleep(ms / 1000)
 
 
 class NothingCanHappen(RuntimeError):
-    """Все ждут друг друга, и ни одно событие уже не наступит."""
+    """Все ждут друг друга, и ни одно событие уже не наступит.
+
+    Возникает только в виртуальном времени. В настоящем такая же ошибка выглядела бы как вечное
+    молчание, поэтому сценарии и тесты идут в ``VirtualTimeLoop``.
+    """
 
 
 class _JumpingSelector(selectors.SelectSelector):
@@ -90,6 +96,7 @@ class CoordinatorClock:
 
     @property
     def now(self) -> int:
+        """Время по этой шкале. С числами другой ``epoch`` его сравнивать нельзя."""
         return self._time.now - self._origin
 
 
@@ -101,7 +108,11 @@ def stamp(ms: int) -> str:
 
 
 class SceneClock:
-    """Часы сцены. Их пауза не влияет на срок договоров."""
+    """Часы сцены. Их пауза не влияет на срок договоров.
+
+    По ним упорядочено видимое участникам. Срок разрешения идёт по ``CoordinatorClock``, поэтому
+    остановить сцену, чтобы продлить договор, нельзя. У закрытой сцены часы стоят навсегда.
+    """
 
     def __init__(self, time: WorldTime) -> None:
         self._time = time
@@ -111,15 +122,18 @@ class SceneClock:
 
     @property
     def now(self) -> int:
+        """Сколько времени прошло в самой сцене, без пауз."""
         if self._resumed_at is None:
             return self._elapsed
         return self._elapsed + self._time.now - self._resumed_at
 
     def pause(self) -> None:
+        """Остановить время сцены. Внешнее время и сроки договоров идут дальше."""
         self._elapsed = self.now
         self._resumed_at = None
 
     def resume(self) -> None:
+        """Продолжить после паузы. Часы закрытой сцены уже не пойдут."""
         if self._resumed_at is None and not self._stopped:
             self._resumed_at = self._time.now
 
@@ -133,11 +147,16 @@ class SceneClock:
 class SubjectiveClock:
     """Индивидуальные часы: сколько прожито за внешний интервал.
 
-    ``rate=None`` означает, что часы недоступны. Тогда длительность неизвестна,
-    и это не то же самое, что ноль.
+    За один общий акт участники могут прожить разное время: две секунды у Габриэла и пять у
+    Провиденс вместе дают семь душа-секунд. ``rate`` — во сколько раз субъективное время идёт
+    быстрее внешнего.
+
+    ``rate=None`` означает, что часы недоступны. Тогда длительность неизвестна, и это не то же
+    самое, что ноль.
     """
 
     rate: float | None = 1.0
 
     def felt(self, external_ms: int) -> int | None:
+        """Сколько прожито за ``external_ms``. ``None``: часы молчат, длительность неизвестна."""
         return None if self.rate is None else round(external_ms * self.rate)

@@ -49,7 +49,7 @@ def test_request_stays_on_this_computer_and_fits_the_rules(raw, line):
     assert payload["think"] is False and payload["options"]["num_ctx"] == CONTEXT
     system, user = payload["messages"]
     assert null_space_rules() in system["content"]
-    assert json.loads(user["content"]) == ["Ты Альфа", "Свет"]
+    assert json.loads(user["content"].partition("\n\n")[0]) == ["Ты Альфа", "Свет"]
     http.return_value.close.assert_called_once()
 
 

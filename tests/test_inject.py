@@ -17,8 +17,12 @@ def test_external_event_reaches_only_current_members(live):
         assert event == SceneEvent("EXTERNAL-3", 3, None, "Горизонт исчезает.", frozenset("AB"))
         assert space.events[-1] == event
         assert "EXTERNAL-3 / ENVIRONMENT" in journal.events[-1]
+        voice = space.address(" Кто здесь? ")
+        assert voice == SceneEvent("OUTSIDE-4", 4, None, "Кто здесь?", frozenset("AB"))
+        assert voice.outside and not event.outside and "OUTSIDE-4 / OUTSIDE VOICE" in journal.events[-1]
+        assert space.members == frozenset("AB")  # говорящий извне в сцену не вошёл
         reply = space.say("B", "Где берег?")
-        assert reply == SceneEvent("SAY-4", 4, "B", "Где берег?", frozenset("AB"))
+        assert reply == SceneEvent("SAY-5", 5, "B", "Где берег?", frozenset("AB"))
         world.enter(space, "C")
         assert event not in space.witnessed_by("C")
         space.leave("A")

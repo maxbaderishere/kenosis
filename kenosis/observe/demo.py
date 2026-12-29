@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from kenosis.observe.names import COMMON, ENVIRONMENT, NAMES
+from kenosis.observe.names import COMMON, ENVIRONMENT, NAMES, OUTSIDER
 from kenosis.observe.ocean import RENEWED
 from kenosis.qualia.terms import QLevel
 
@@ -26,7 +26,11 @@ _UNITED = (
 
 
 class Demo:
-    """Локальный пример обмена репликами без сети."""
+    """Голос по правилам: ведёт себя как участник, но ничего не понимает.
+
+    Он показывает весь путь без сети: разговор, предмет, договоры разной глубины, Q-5 и общий ответ.
+    Ответы заданы заранее и выводов о субъекте не дают.
+    """
 
     def __init__(self, first: bool, ark: bool, who: str | None = None) -> None:
         self.first = first
@@ -40,6 +44,7 @@ class Demo:
         self.shared: dict[int, int] = {}
 
     async def respond(self, history: tuple[str, ...]) -> str | None:
+        """Выбрать следующий шаг по истории: ответить, поделиться, углубить связь или промолчать."""
         if history[0].startswith(f"Ты {COMMON}"):
             return self._join(history)
         if self.probe:
@@ -88,13 +93,17 @@ class Demo:
 
     def _talk(self, history: tuple[str, ...]) -> str | None:
         for line in reversed(history[1:]):
-            if line.startswith("Среда: "):
+            source, _, words = line.partition(": ")
+            if source in (ENVIRONMENT, OUTSIDER):
                 if line != self.last_event:
                     self.last_event = line
                     if line == f"{ENVIRONMENT}: {RENEWED}":  # в новом океане связь начинается заново
                         self.offered.clear()
                         self.shared.clear()
-                    detail = line.removeprefix("Среда: ")[:100]
+                    detail = words[:100]
+                    if source == OUTSIDER:
+                        return (f"Слышу тебя, но не вижу. «{detail}» Ты говоришь с нами?" if self.first
+                                else f"Этот голос не с берега. Что ответим на «{detail}»?")
                     return (f"«{detail}» Что это для тебя значит?" if self.first
                             else f"Я тоже замечаю перемену. Можно проверить, повторится ли «{detail}»?")
                 break

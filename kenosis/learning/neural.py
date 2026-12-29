@@ -40,7 +40,12 @@ def _recognise(signal: Array) -> Percept:
 
 
 class NervousSystem:
-    """Нервная система одного человека. Прибору видны только разряды."""
+    """Нервная система одного человека. Прибору видны только разряды.
+
+    На каждое ощущение отвечают все 128 нейронов, у каждого человека по-своему и каждый раз немного
+    иначе. Поэтому прочесть нерв без личной карты нельзя. Обратный путь начинается со стимуляции, а
+    что при этом почувствовать, решает сам нерв (``feel``).
+    """
 
     def __init__(self, seed: int) -> None:
         self._rng = np.random.default_rng(seed)
@@ -67,7 +72,11 @@ class NervousSystem:
 
 @dataclass(frozen=True, slots=True)
 class NerveMap:
-    """Что прибор знает о нерве человека. Это личные данные, и в печать они не идут."""
+    """Что прибор знает о нерве человека. Это личные данные, и в печать они не идут.
+
+    ``resting`` — разряды в покое, ``responses`` — ответ нейронов на каждое качество, ``reading`` —
+    обратный перевод из разрядов в качества.
+    """
 
     resting: Array = field(repr=False)
     responses: Array = field(repr=False)
@@ -88,7 +97,11 @@ def map_nerve(nerves: NervousSystem, *, trials: int = 600, seed: int = 0) -> Ner
 
 
 class NeuralInterface:
-    """Реализация ``Sensorium`` для человека: нерв с одной стороны, LCP с другой."""
+    """Реализация ``Sensorium`` для человека: нерв с одной стороны, LCP с другой.
+
+    Прибор читает разряды по карте (``encode``) и стимулирует нерв в ответ (``reconstruct``). Сам он
+    ничего не переживает: это прослойка, а не третий участник, и Ковчега у неё нет.
+    """
 
     def __init__(self, nerves: NervousSystem, nerve_map: NerveMap, lcp: Sensorium) -> None:
         self._nerves = nerves
@@ -118,4 +131,5 @@ class NeuralInterface:
         return self._nerves.feel(_signal(self._lcp.reconstruct(code)) @ self._map.responses)
 
     def neutral(self, channel: str) -> Sequence[Percept]:
+        """Образцы для калибровки. Их подбирает имплант."""
         return self._lcp.neutral(channel)

@@ -59,6 +59,11 @@ def _member(member: MemberReading) -> Text:
 
 
 class Gauges(Vertical):
+    """Приборная панель ведущего: стабильность, океан и каждый участник.
+
+    Панель только читает ``Reading``. Участники её не видят.
+    """
+
     def __init__(self) -> None:
         super().__init__(id="gauges")
         self._shown: Reading | None = None
@@ -79,6 +84,7 @@ class Gauges(Vertical):
                 yield Button("Впустить", id="admit-newcomer", compact=True)
 
     def show(self, reading: Reading | None) -> None:
+        """Обновить показания. ``None``: сеанса сейчас нет."""
         if reading == self._shown:
             return
         self._shown = reading

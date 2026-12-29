@@ -22,6 +22,7 @@ class UsageError(Exception):
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Разобрать аргументы и запустить выбранный режим. Вернуть код завершения процесса."""
     for stream in (sys.stdout, sys.stdin):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")  # консоль Windows по умолчанию не UTF-8
@@ -85,6 +86,8 @@ def _voice_options(observe: argparse.ArgumentParser) -> None:
                          help="с --live использовать платный Claude Sonnet 5.6 для всех голосов")
     observe.add_argument("--endless", action="store_true",
                          help="бесконечный диалог Claude Sonnet 5.6 без предела запросов, платно")
+    observe.add_argument("--language", choices=("ru", "en"), default="ru",
+                         help="на каком языке отвечают модели, по умолчанию ru")
     observe.add_argument("--rounds", type=int, metavar="N",
                          help="без ввода с клавиатуры, по N запросов на голос (1–10, с --ollama сколько угодно)")
 
@@ -112,6 +115,7 @@ def _list(_: argparse.Namespace, stage: Stage) -> int:
 
 
 def _observe(args: argparse.Namespace, stage: Stage) -> int:
+    from kenosis.language import Language
     from kenosis.observe.casting import Voices
     from kenosis.observe.launch import simulate
     from kenosis.observe.names import distinct
@@ -144,7 +148,7 @@ def _observe(args: argparse.Namespace, stage: Stage) -> int:
             plan = Plan(parts=tuple(Part(name) for name in distinct(args.names)),
                         ceiling=1 if args.level is None else args.level)
         done = asyncio.run(simulate(stage, plan, voices, rounds=args.rounds, brains=args.brain,
-                                    model=args.model))
+                                    model=args.model, language=Language(args.language)))
     except ValueError as error:
         raise UsageError(str(error)) from error
     return 0 if done else 1

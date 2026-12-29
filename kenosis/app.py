@@ -24,7 +24,7 @@ from textual.widgets import Button, ContentSwitcher, Footer, Input, Label, RichL
 
 from kenosis.monitor import Monitor
 from kenosis.observe.launch import simulate
-from kenosis.observe.names import ENVIRONMENT
+from kenosis.observe.names import ENVIRONMENT, OUTSIDER
 from kenosis.observe.plan import PlanStore
 from kenosis.stage import Stage
 from kenosis.terminal import colorize
@@ -40,7 +40,7 @@ EDITOR, RUN = "editor", "run"
 PLANS = Path("simulations")  # папка сценариев ведущего в текущем каталоге
 REFRESH = 0.25  # секунд между показаниями
 NO_INPUT = "Запустите сценарий: F5"
-INPUT = "Что происходит в сцене? Или команда со знаком /"
+INPUT = "Обратитесь к участникам или введите команду со знаком /"
 VOICE_COLORS = ("#8fd3e8", "#e8b98f", "#a9d99a", "#d3a6e8", "#e8dc8f", "#9fb4ff")
 
 
@@ -58,16 +58,20 @@ class AppStage(Stage):
         """Состояние океана в окне показывают приборы, отдельная строка не нужна."""
 
     def refuse(self, text: str) -> None:
+        """Показать отказ и в ленте, и поверх окна."""
         self.note(text)
         self._send(self._app.warn, text)
 
     def speech(self, who: str, text: str) -> None:
+        """Передать реплику в ленту беседы."""
         self._send(self._app.hear, (who, text))
 
     def offer(self, commands: Iterable[str]) -> None:
+        """Передать окну команды для подсказок ввода."""
         self._send(self._app.suggest, tuple(commands))
 
     def monitor(self, source: Monitor) -> None:
+        """Подключить приборы окна к показаниям сеанса."""
         self._send(self._app.connect_gauges, source)
 
     def _send(self, show: Callable[[T], None], value: T) -> None:
@@ -80,6 +84,13 @@ class AppStage(Stage):
 
 
 class KenosisApp(App[None]):
+    """Окно ведущего: конструктор сценариев и пульт живой симуляции.
+
+    Одновременно идёт один сеанс, следующий ждёт, пока завершится прежний. Команды идущей сцене,
+    отданные кнопками, превращаются в те же строки, которые можно набрать руками, поэтому прав у
+    окна не больше, чем у командной строки.
+    """
+
     TITLE = "Кенозис"
     ENABLE_COMMAND_PALETTE = False
     CSS_PATH = "ui/app.tcss"
@@ -138,6 +149,7 @@ class KenosisApp(App[None]):
         self.set_interval(REFRESH, self._read_gauges)
 
     def connect_gauges(self, source: Monitor) -> None:
+        """Запомнить, откуда приборам брать показания."""
         self._source = source
         self._read_gauges()
         self.query_one(SceneEditor).disabled = False
@@ -152,9 +164,11 @@ class KenosisApp(App[None]):
             self.query_one(SceneEditor).show(reading)
 
     def tell(self, text: str) -> None:
+        """Добавить строку в журнал."""
         self.query_one("#feed", RichLog).write(Text.from_ansi(colorize(text)))
 
     def warn(self, text: str) -> None:
+        """Показать предупреждение поверх окна."""
         self.notify(text, severity="warning", markup=False)
 
     def hear(self, line: tuple[str, str]) -> None:
@@ -162,6 +176,8 @@ class KenosisApp(App[None]):
         who, text = line
         if who == ENVIRONMENT:
             style = "italic #7f93a8"
+        elif who == OUTSIDER:
+            style = "bold #d9893b"  # сигнальный цвет окна: это сказали вы
         else:
             if who not in self._speakers:
                 self._speakers.append(who)
@@ -169,6 +185,7 @@ class KenosisApp(App[None]):
         self.query_one("#talk", RichLog).write(Text.assemble((f"{who}: ", style), text))
 
     def suggest(self, commands: tuple[str, ...]) -> None:
+        """Подсказывать команды идущего сеанса при вводе."""
         self.query_one("#line", Input).suggester = SuggestFromList(commands, case_sensitive=False)
 
     def _show(self, part: str) -> None:
@@ -292,7 +309,8 @@ class KenosisApp(App[None]):
             self._set_live(True)
             self.action_session()
             try:
-                await simulate(stage, launch.plan, launch.voices, ask=lines.get, model=launch.model)
+                await simulate(stage, launch.plan, launch.voices, ask=lines.get, model=launch.model,
+                               language=launch.language)
             except ValueError as error:  # например, не задан ключ провайдера
                 stage.log("ERROR", str(error))
                 self.warn(str(error))

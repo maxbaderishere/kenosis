@@ -21,7 +21,11 @@ _SERVICES_BY_NAME = {service.name: service for service in SERVICES}
 
 @dataclass(frozen=True, slots=True)
 class Decision:
-    """Решение, которое Провиденс помнит как своё."""
+    """Решение, которое Провиденс помнит как своё.
+
+    ``because`` — её собственное объяснение, что оказалось важнее. Того, что TEHOM уладил сам, среди
+    решений нет.
+    """
 
     context_id: str
     medical_served: int
@@ -40,17 +44,23 @@ class Occasion:
 
     @property
     def features(self) -> tuple[float, float, float]:
+        """Обстановка в сопоставимых единицах, чтобы сравнивать вечера между собой."""
         return self.crowd * 3, self.hour / 6, float(self.free_cars)
 
 
 class EpisodicMemory:
-    """Память о цене прежних решений. Вспоминается то, что похоже на нынешнее."""
+    """Память о цене прежних решений. Вспоминается то, что похоже на нынешнее.
+
+    Хранится не само решение, а нехватка машин, с которой оно столкнулось. Из неё складывается
+    осторожность: в похожий вечер Провиденс заранее придерживает резерв.
+    """
 
     def __init__(self) -> None:
         self._episodes: list[tuple[float, ...]] = []
         self._shortage: list[int] = []
 
     def store(self, occasion: Occasion, shortage: int) -> None:
+        """Запомнить обстановку и сколько машин тогда не хватило."""
         self._episodes.append(occasion.features)
         self._shortage.append(shortage)
 
@@ -65,7 +75,19 @@ class EpisodicMemory:
 
 
 class Providence:
-    """Сквозное «Я» над службами. Владеет решениями, но не знает о работе TEHOM."""
+    """Сквозное «Я» над службами. Владеет решениями, но не знает о работе TEHOM.
+
+    Провиденс — распределённый сверхинтеллект MANNA. Службы города работают без неё, а до внимания
+    доходит только то, что они не смогли разрешить. Поднявшийся конфликт (``attend``) она решает по
+    своим ценностям и помнит это решение как собственное (``recall``).
+
+    * ``subject`` — тот, кто решает и входит в Нулевое пространство. Ковчег у него один, отдельного
+      для Провиденс нет;
+    * ``values`` — что для неё важнее, здоровье или обещание;
+    * ``seal`` — опись её воспоминаний, составленная инженерами снаружи;
+    * INFERNO проверяет её решения до исполнения и останавливает вопрос о себе, когда тот замыкается
+      (``trace_author``).
+    """
 
     def __init__(
         self,
@@ -90,6 +112,7 @@ class Providence:
         return self.subject.ark
 
     def request_service(self, name: str, data: ArrayLike) -> ServiceReply:
+        """Напрямую спросить городскую службу по имени."""
         return _SERVICES_BY_NAME[name].respond(data)
 
     # --- решения ---

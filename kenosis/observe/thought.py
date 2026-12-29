@@ -31,7 +31,12 @@ def _direction(text: str) -> NDArray[np.float64]:
 
 
 class SharedThought:
-    """Мысль одного договора. Помнит, чьи слова в ней уже есть."""
+    """Мысль одного договора. Помнит, чьи слова в ней уже есть.
+
+    Связывает речь с моделью ``Koinonia``. Кто подхватывает слова других, тот шире открывается общей
+    мысли, и его нить всё больше держится на чужом вкладе. ``margin`` показывает, сколько осталось
+    до Q-5. Саму границу определяет модель, а не число слов.
+    """
 
     def __init__(self, members: Iterable[str], time: WorldTime) -> None:
         self._koinonia = Koinonia(sorted(members), time, width=WIDTH)
