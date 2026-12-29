@@ -4,10 +4,15 @@
 Холод у Габриэла и холод у Провиденс — разные векторы в несопоставимых
 пространствах. Адаптеры учатся переводить их через общий формат LCP. До обучения
 перевод не работает, и калибровка протокола это обнаруживает.
+
+Участники ``BODIES`` складывают общий формат вместе. Любой следующий субъект
+приходит к готовому: он учит только собственный переводчик, а формат и прежние
+участники не меняются. Поэтому новички понимают и друг друга, хотя вместе не учились.
 """
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache, partial
@@ -17,7 +22,7 @@ import torch
 from torch import Tensor, nn
 
 from kenosis.learning.cache import trained
-from kenosis.qualia.adapter import Code, Percept
+from kenosis.qualia.adapter import Code, Percept, Sensorium
 
 CHANNELS = (
     "thermal.cold.right_hand",
@@ -32,7 +37,9 @@ CHANNELS = (
     "affect.anxiety",
     "affect.longing",
     "attention.thought",
+    "memory.episode",
 )
+_INNER = ("affect", "attention", "memory")  # остальные семейства приходят от рецепторов
 SHARED_WIDTH = 16
 NOISE = 0.03
 
@@ -89,6 +96,15 @@ BODIES: Mapping[str, Body] = {
     "IMPLANT": Body(32, nn.Tanh, 5),  # не субъект: прибор между нервом человека и LCP
 }
 
+_ACTIVATIONS: tuple[type[nn.Module], ...] = (nn.Tanh, nn.GELU, nn.SiLU, nn.ReLU)
+
+
+def _newcomer_body(soul_id: str) -> Body:
+    """Устройство восприятия новичка. Одному имени всегда соответствует одно и то же."""
+    digest = hashlib.sha256(soul_id.encode()).digest()
+    activation = _ACTIVATIONS[digest[5] % len(_ACTIVATIONS)]
+    return Body(24 + digest[4] % 41, activation, int.from_bytes(digest[:4], "big"))
+
 
 class LearnedSensorium:
     """Реализация ``Sensorium`` на обученных сетях одного субъекта."""
@@ -121,11 +137,11 @@ class LearnedSensorium:
     def neutral(self, channel: str) -> Sequence[Percept]:
         """Качества того же рода, что и ``channel``, в случайном порядке и разной силы."""
         family = channel.split(".")[0]
-        sensory = family not in ("affect", "attention")
+        sensory = family not in _INNER
         pool = [
             c
             for c in CHANNELS
-            if (c.split(".")[0] not in ("affect", "attention") if sensory else c.startswith(family))
+            if (c.split(".")[0] not in _INNER if sensory else c.startswith(family))
         ]
         picks = self._rng.choice(pool, size=60)
         return [Percept(str(c), float(self._rng.uniform(0.3, 0.9))) for c in picks]
@@ -163,6 +179,28 @@ def _learn_to_translate(
         optimiser.step()
 
 
+def _learn_to_join(
+    perception: _Perception, translator: _Translator,
+    members: Sequence[tuple[_Perception, _Translator]], seed: int,
+) -> None:
+    """Освоить готовый формат: говорить так, чтобы поняли, и понимать сказанное."""
+    rng = torch.Generator().manual_seed(seed)
+    optimiser = torch.optim.Adam(translator.parameters(), lr=3e-3)
+    for _ in range(500):
+        signal, _, _ = _stimuli(128, rng)
+        own = perception.sense(signal)
+        code = translator.to_shared(own)
+        loss = nn.functional.mse_loss(translator.from_shared(code), own)
+        for sense, adapter in members:
+            state = sense.sense(signal)
+            told = adapter.from_shared(code)
+            heard = translator.from_shared(adapter.to_shared(state))
+            loss = loss + nn.functional.mse_loss(told, state) + nn.functional.mse_loss(heard, own)
+        optimiser.zero_grad()
+        loss.backward()  # type: ignore[no-untyped-call]
+        optimiser.step()
+
+
 @lru_cache(maxsize=2)
 def learned_sensoria(*, translate: bool = True) -> Mapping[str, LearnedSensorium]:
     """Обучить восприятие каждого отдельно, затем адаптеры всех вместе.
@@ -188,7 +226,44 @@ def learned_sensoria(*, translate: bool = True) -> Mapping[str, LearnedSensorium
             nn.ModuleDict(translators),
             partial(_learn_to_translate, perceptions, translators),
         )
+    for translator in translators.values():
+        translator.requires_grad_(False)
     return {
         who: LearnedSensorium(perceptions[who], translators[who], body.seed)
         for who, body in BODIES.items()
+    }
+
+
+@lru_cache(maxsize=256)
+def learned_sensorium(soul_id: str) -> LearnedSensorium:
+    """Органы чувств любого субъекта. Незнакомый сначала учится общему формату."""
+    sensoria = learned_sensoria()
+    if soul_id in sensoria:
+        return sensoria[soul_id]
+    body = _newcomer_body(soul_id)
+    name = f"newcomer-{hashlib.sha256(soul_id.encode()).hexdigest()[:16]}"
+    torch.manual_seed(body.seed)
+    perception, translator = _Perception(body.width, body.activation), _Translator(body.width)
+    trained(f"{name}-perception", perception, partial(_learn_to_perceive, perception, body.seed))
+    perception.requires_grad_(False)
+    members = [(s._perception, s._translator) for s in sensoria.values()]
+    trained(
+        f"{name}-translator",
+        translator,
+        partial(_learn_to_join, perception, translator, members, body.seed),
+    )
+    translator.requires_grad_(False)
+    return LearnedSensorium(perception, translator, body.seed)
+
+
+def understanding(sensoria: Mapping[str, Sensorium]) -> dict[tuple[str, str], float]:
+    """Какую долю качеств второй из пары узнаёт в том, что передал первый."""
+    shown = [Percept(channel, strength) for channel in CHANNELS for strength in (0.3, 0.5, 0.8)]
+    codes = {who: [s.encode(percept) for percept in shown] for who, s in sensoria.items()}
+    return {
+        (speaker, listener): float(np.mean([
+            sensoria[listener].reconstruct(code).channel == percept.channel
+            for code, percept in zip(codes[speaker], shown, strict=True)
+        ]))
+        for speaker in sensoria for listener in sensoria if speaker != listener
     }

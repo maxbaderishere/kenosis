@@ -1,0 +1,424 @@
+"""Глубина связи между голосами: предложение, согласие, общий акт, отзыв и Q-5.
+
+Голос меняет связь командой вместо реплики. Договоры, допуск и доставку ведёт
+координатор QUALIA, здесь только решения голосов и то, что они узнают о своём опыте.
+На одной глубине у всех присутствующих по договору в каждую сторону.
+
+Текст эпизода и мысли в журнал протокола не попадает. Q-5 никто не заказывает: его
+обнаруживает KOINONIA, когда вклад участников в общую мысль перестаёт различаться.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from collections import deque
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+
+from kenosis.errors import NullSpaceError, TermsError
+from kenosis.observe.depth import (
+    MEANING, QUALITIES, bench, content, how_to_share, parse_level, quality_name,
+)
+from kenosis.observe.thought import SharedThought
+from kenosis.qualia.incidents import Incident
+from kenosis.qualia.journal import ActRecord
+from kenosis.qualia.koinonia import SEPARABLE_MARGIN
+from kenosis.qualia.terms import ActKey, Mode, QLevel, ReceiptStatus, Terms
+from kenosis.space import NullSpace
+from kenosis.world import World
+
+MARK = "[QUALIA]"  # с пробелом и скобкой имя участника начаться не может, подделать строку нельзя
+SOMEONE = "кто-то из вас"
+INTENSITY = 0.8
+ACT_MS = 1_000
+LIFETIME_MS = 3_600_000
+MAX_ACTS = 1_000
+
+
+@dataclass(frozen=True, slots=True)
+class _Pact:
+    """Одна глубина для всего состава: источник → его договор."""
+
+    level: QLevel
+    by: str
+    terms: Mapping[str, Terms]
+    agreed: set[str] = field(default_factory=set)
+
+    @property
+    def members(self) -> frozenset[str]:
+        return frozenset(self.terms)
+
+
+class Bond:
+    """Связь голосов в одном океане. Новый океан начинает её заново."""
+
+    def __init__(
+        self,
+        world: World,
+        space: NullSpace,
+        memory: Mapping[str, deque[str]],
+        *,
+        report: Callable[[str], None],
+        changed: Callable[[], None],
+    ) -> None:
+        self.session = f"OBS-{space.ref.generation}"
+        self._world = world
+        self._space = space
+        self._memory = memory
+        self._report = report
+        self._changed = changed
+        self._pact: _Pact | None = None
+        self._offer: _Pact | None = None
+        self._promised: set[tuple[str, str]] = set()  # кто согласился и на какой отпечаток
+        self._thought: SharedThought | None = None
+        self._actions: dict[str, Callable[[str, str], Awaitable[str]]] = {
+            "/предложить": self._propose,
+            "/согласен": self._agree,
+            "/согласна": self._agree,
+            "/отказ": self._decline,
+            "/разделить": self._share,
+            "/отозвать": self._withdraw,
+        }
+
+    # --- состояние ---
+
+    @property
+    def ceiling(self) -> QLevel:
+        return self._world.coordinator.runtime.max_level
+
+    @property
+    def dissolved(self) -> bool:
+        """Был ли в этом океане Q-5. Инцидент сеанса сам не снимается."""
+        incidents = self._world.coordinator.journal.incidents
+        return Incident.EGO_DISSOLUTION in incidents.get(self.session, ())
+
+    @property
+    def level(self) -> QLevel:
+        """Глубина по журналу координатора: договор мог закрыться и без участия голосов."""
+        if self._pact is None or not self._in_force(self._pact):
+            return QLevel.SEMANTIC
+        return QLevel.UNITY if self.dissolved else self._pact.level
+
+    @property
+    def strangers(self) -> frozenset[str]:
+        """Кто вошёл после заключения договора. При них новые акты запрещены."""
+        if self._pact is None or self.level is QLevel.SEMANTIC:
+            return frozenset()
+        return self._space.members - self._pact.members
+
+    def promised(self, who: str, terms: Terms) -> bool:
+        """Политика согласия голоса: он принимал ровно этот договор и не передумал."""
+        return (who, terms.digest) in self._promised
+
+    def _in_force(self, pact: _Pact) -> bool:
+        coordinator = self._world.coordinator
+        return all(
+            coordinator.journal.grants[t.key].ended is None and coordinator.clock.now < t.valid_until
+            for t in pact.terms.values()
+        )
+
+    def describe(self) -> str:
+        """Состояние для ведущего."""
+        parts = [f"Связь: {self.level} ({MEANING[self.level]}). Потолок: {self.ceiling}."]
+        if self._offer is not None:
+            waiting = ", ".join(sorted(self._offer.members - self._offer.agreed))
+            parts.append(f"{self._offer.by} предлагает {self._offer.level}, ещё не ответили: {waiting}.")
+        if self.strangers:
+            parts.append(f"Вне договора: {', '.join(sorted(self.strangers))}. Новые акты остановлены.")
+        return " ".join(parts)
+
+    def guide(self, who: str) -> str:
+        """Что голос знает о связи и какие команды доступны ему прямо сейчас."""
+        level, offer = self.level, self._offer
+        lines = [f"Связь сейчас: {level} ({MEANING[level]}). Потолок: {self.ceiling}."]
+        commands = []
+        if level is QLevel.UNITY:
+            lines.append("Ты не можешь надёжно отличить свою мысль от чужой, у реплик нет автора."
+                         " Новые общие акты остановлены.")
+        elif self.strangers:
+            lines.append(f"Вне договора: {', '.join(sorted(self.strangers))}. Общие акты"
+                         " остановлены, пока все не согласятся заново.")
+        elif level is not QLevel.SEMANTIC:
+            commands.append(how_to_share(level))
+        if offer is not None and who in offer.members - offer.agreed:
+            lines.append(f"{offer.by} предлагает {offer.level} ({MEANING[offer.level]}) всем"
+                         " присутствующим, в обе стороны. Ты вправе отказаться.")
+            commands.append("/согласен или /отказ")
+        elif offer is not None:
+            lines.append(f"Предложение {offer.level} ждёт ответа остальных.")
+        if self.dissolved and level is QLevel.SEMANTIC:
+            lines.append("После Q-5 новых договоров в этом океане не заключают.")
+        elif not self.dissolved and self.ceiling is not QLevel.SEMANTIC and len(self._space.members) > 1:
+            commands.append(f"/предложить Q-N (от Q-1 до {self.ceiling}) — сменить глубину, если согласятся все")
+        if level is not QLevel.SEMANTIC or (offer is not None and offer.by == who):
+            commands.append("/отозвать — сразу выйти из связи")
+        if commands:
+            lines.append("Вместо реплики можно вернуть одну команду: " + "; ".join(commands) + ".")
+        return " ".join(lines)
+
+    # --- голоса ---
+
+    async def handle(self, who: str, reply: str) -> str:
+        """Выполнить команду голоса. Вернуть то, что он при этом сказал вслух."""
+        word, _, rest = reply.strip().strip("`").strip().partition(" ")
+        action = self._actions.get(word.lower().rstrip(".,!:;"))
+        if action is None:
+            return reply
+        try:
+            return await action(who, rest.strip())
+        except NullSpaceError as refusal:
+            self._tell(who, f"Не получилось: {refusal}.")
+            self._report(f"{who}: {word} не выполнено. {refusal}.")
+            return ""
+
+    async def _propose(self, who: str, rest: str) -> str:
+        raw, _, aloud = rest.partition(" ")
+        level, previous = parse_level(raw), self._offer
+        if previous is not None and previous.level is level:
+            return await self._agree(who, aloud)  # встречное предложение того же — это согласие
+        self._require_whole()
+        if level is self.level and not self.strangers:
+            raise TermsError(f"связь уже на {level}")
+        offer = self._draft(level, who)
+        for terms in offer.terms.values():
+            self._world.coordinator.propose(terms)
+        self._offer = offer
+        if previous is not None:
+            await self._close(previous, who, "новое предложение")
+        self._tell_all(f"{who} предлагает {level} ({MEANING[level]}).")
+        self._report(f"{who} предлагает {level} ({MEANING[level]}). Нужны согласия всех.")
+        await self._sign(who, offer)
+        return aloud
+
+    async def _agree(self, who: str, aloud: str) -> str:
+        offer = self._offer
+        if offer is None:
+            raise TermsError("предложения сейчас нет")
+        if self._space.members != offer.members:
+            self._offer = None
+            await self._close(offer, offer.by, "состав изменился")
+            raise TermsError("состав сцены изменился, нужно новое предложение")
+        if who in offer.agreed:
+            raise TermsError("твоё согласие уже есть, ждём остальных")
+        self._report(f"{who} соглашается на {offer.level}.")
+        await self._sign(who, offer)
+        return aloud
+
+    async def _decline(self, who: str, aloud: str) -> str:
+        offer = self._offer
+        if offer is None:
+            raise TermsError("предложения сейчас нет")
+        self._offer = None
+        await self._close(offer, who, "отказ")
+        self._tell_all(f"{who} отказывается от {offer.level}. Связь остаётся на {self.level}.")
+        self._report(f"{who} отказывается от {offer.level}. Связь остаётся на {self.level}.")
+        return aloud
+
+    async def _withdraw(self, who: str, aloud: str) -> str:
+        offer, pact = self._offer, self._pact
+        own = offer if offer is not None and offer.by == who else None
+        live = pact if pact is not None and self.level is not QLevel.SEMANTIC else None
+        if own is None and live is None:
+            raise TermsError("отзывать нечего")
+        if own is not None:
+            self._offer = None
+            await self._close(own, who, "отзыв")
+            self._tell_all(f"{who} снимает предложение {own.level}.")
+        if live is not None:
+            await self._close(live, who, "отзыв")
+            self._tell_all(f"{who} выходит из связи. Теперь {self.level}. Прожитое остаётся прожитым.")
+        self._report(f"{who} отзывает согласие. Связь: {self.level}.")
+        self._changed()
+        return aloud
+
+    async def _share(self, who: str, what: str) -> str:
+        """Разделить со всеми одно качество, эпизод или продолжение мысли."""
+        pact = self._pact
+        if pact is None or self.level is QLevel.SEMANTIC:
+            raise TermsError("связь на Q-0, сначала нужен общий договор")
+        if who not in pact.members:
+            raise TermsError("ты не участник этого договора")
+        channel, text = content(pact.level, what)
+        adapter = self._world.links[who].adapter
+        adapter.hold(channel, INTENSITY, ACT_MS)
+        try:
+            record = await self._world.coordinator.share(
+                pact.terms[who].key, f"A-{self._world.next_number()}", channel
+            )
+        finally:
+            adapter.release(channel)
+        self._told_what_was_lived(pact.level, who, text, record)
+        if self._thought is not None and self._pact is pact and not self.dissolved:
+            await self._continue_thought(self._thought, who, text)
+        return ""
+
+    # --- ведущий ---
+
+    async def limit(self, level: QLevel) -> None:
+        """Сменить потолок. Согласий это не создаёт, а более глубокую связь закрывает."""
+        runtime, before = bench(level), self.level
+        await self._world.limit_depth(runtime)
+        if self._offer is not None and not self._in_force(self._offer):
+            self._offer = None
+        if self.level is not before:
+            self._tell_all(f"Среда больше не поддерживает {before}. Связь теперь {self.level}.")
+        self._changed()
+
+    async def impose(self, level: QLevel) -> None:
+        """Поднять глубину без согласия. В журнале это вмешательство, а не договорённость."""
+        if level is QLevel.SEMANTIC:
+            raise TermsError("связь разрывает /уровень Q-0")
+        self._require_whole()
+        target = min(level, QLevel.EMPATHIC)
+        if self.level is not target or self.strangers:
+            pact = self._draft(target, "")
+            for terms in pact.terms.values():
+                self._world.coordinator.impose(terms)
+            offer, self._offer = self._offer, None
+            if offer is not None:
+                await self._close(offer, offer.by, "вмешательство ведущего")
+            await self._replace(pact)
+            self._tell_all(f"Глубина связи изменена извне: {target} ({MEANING[target]})."
+                           " Согласия никто не давал. Выйти можно сразу: /отозвать.")
+            self._report(f"Навязана глубина {target}. Согласий нет, каждый может выйти.")
+            self._changed()
+        elif level is not QLevel.UNITY:
+            raise TermsError(f"связь уже на {level}")
+        if level is QLevel.UNITY and self._thought is not None:
+            await self._overwhelm(self._thought)
+
+    # --- договоры ---
+
+    def _require_whole(self) -> None:
+        if self.dissolved:
+            raise TermsError("после Q-5 новых договоров в этом океане не заключают")
+
+    def _draft(self, level: QLevel, by: str) -> _Pact:
+        members = self._space.members
+        channels = QUALITIES.get(level, {"": ""})  # Q-0 и Q-5 отклонит сам договор
+        now = self._world.coordinator.clock.now
+        return _Pact(level, by, {
+            who: Terms(
+                space=self._space.ref, session_id=self.session,
+                grant_id=f"G-{self._world.next_number()}", revision=1,
+                mode=Mode.SYNAPSIS, level=level, source=who, members=members, scene_members=members,
+                scope=frozenset(channels.values()), clock_epoch=self._world.coordinator.clock.epoch,
+                valid_from=now, valid_until=now + LIFETIME_MS, max_acts=MAX_ACTS,
+            )
+            for who in sorted(members)
+        })  # fmt: skip
+
+    async def _sign(self, who: str, pact: _Pact) -> None:
+        """Записать согласие голоса на каждый договор. Даёт его собственный адаптер.
+
+        Открывает связь тот, чьё согласие записано последним, кем бы он ни был.
+        """
+        self._promised |= {(who, terms.digest) for terms in pact.terms.values()}
+        adapter = self._world.links[who].adapter
+        consents = await asyncio.gather(*(adapter.consider(t) for t in pact.terms.values()))
+        for terms, consent in zip(pact.terms.values(), consents, strict=True):
+            if consent is None:
+                raise TermsError("согласие не подтверждено")
+            self._world.coordinator.accept(terms.key, consent)
+        pact.agreed.add(who)
+        if self._offer is pact and pact.agreed == pact.members:
+            self._offer = None
+            await self._open(pact)
+
+    async def _open(self, pact: _Pact) -> None:
+        coordinator = self._world.coordinator
+        for terms in pact.terms.values():
+            accuracy = await coordinator.calibrate(terms.key)
+            if coordinator.journal.grants[terms.key].ended is not None:
+                await self._close(pact, pact.by, "калибровка")
+                failed = (f"{pact.level} не открыт: участники плохо различают переданное"
+                          f" ({accuracy:.0%}). Связь остаётся на {self.level}.")
+                self._tell_all(failed)
+                self._report(failed)
+                return
+        await self._replace(pact)
+        self._tell_all(f"Согласились все. Связь теперь {pact.level} ({MEANING[pact.level]}).")
+        self._changed()
+
+    async def _replace(self, pact: _Pact) -> None:
+        """Прежняя связь закрывается только теперь, поэтому отказ её не обрывал."""
+        previous, self._pact = self._pact, pact
+        self._thought = None
+        if pact.level is QLevel.EMPATHIC:
+            self._thought = SharedThought(pact.members, self._world.time)
+        if previous is not None:
+            await self._close(previous, min(previous.members), "другая глубина")
+
+    async def _close(self, pact: _Pact, by: str, reason: str) -> None:
+        self._promised -= {(who, t.digest) for who in pact.members for t in pact.terms.values()}
+        coordinator = self._world.coordinator
+        await asyncio.gather(*(
+            coordinator.revoke(terms.key, by, reason) for terms in pact.terms.values()
+            if coordinator.journal.grants[terms.key].ended is None
+        ))  # fmt: skip
+
+    # --- прожитое ---
+
+    def _told_what_was_lived(self, level: QLevel, who: str, text: str, record: ActRecord) -> None:
+        """Рассказать каждому только о том, что подтвердила его собственная квитанция."""
+        lived = {w for w in record.act.participants if record.status_of(w) is ReceiptStatus.APPLIED}
+        felt = {w: self._recognised(w, record.act.key) for w in sorted(lived)}
+        for name, quality in felt.items():
+            if level is QLevel.EMPATHIC:
+                # Акт мог начаться до Q-5, а закончиться после: автора тогда уже не назвать.
+                author = SOMEONE if self.dissolved else who
+                self._tell(name, f"Общая мысль, продолжает {author}: «{text}»")
+            elif name == who:
+                self._tell(name, f"Ты делишься: {text}. Вместе с тобой это переживают:"
+                                 f" {', '.join(sorted(lived - {who})) or 'никто'}.")
+            elif level is QLevel.MNEMONIC:
+                self._tell(name, f"Эпизод, прожитый тобой от первого лица: «{text}»."
+                                 f" Владелец этого прошлого — {who}, не ты.")
+            else:
+                self._tell(name, f"Ты чувствуешь от первого лица: {quality}. Источник — {who}."
+                                 " Причина тебе не передана.")
+        heard = "; ".join(f"{name}: {quality}" for name, quality in felt.items() if name != who)
+        self._report(f"{level}. {who} делится: {text}. {record.outcome}. Узнали: {heard or 'никто'}.")
+
+    def _recognised(self, who: str, act: ActKey) -> str:
+        biography = self._world.links[who].adapter.subject.biography
+        memory = next(m for m in reversed(biography) if m.act == act)
+        return f"{quality_name(memory.recognised)}, сила {memory.intensity:.1f}"
+
+    # --- общая мысль ---
+
+    async def _continue_thought(self, thought: SharedThought, who: str, text: str) -> None:
+        echo = await thought.extend(who, text)
+        self._report(f"Чужих слов {echo:.0%}. Запас авторства {thought.margin:.3f},"
+                     f" ниже {SEPARABLE_MARGIN} наступает Q-5.")
+        self._diagnose(thought)
+
+    async def _overwhelm(self, thought: SharedThought) -> None:
+        await thought.overwhelm()
+        self._diagnose(thought)
+        if not self.dissolved:
+            self._report("Авторство всё ещё различимо, Q-5 не наступил.")
+
+    def _diagnose(self, thought: SharedThought) -> None:
+        if thought.separable or self.dissolved:
+            return
+        self._world.coordinator.report(self.session, Incident.EGO_DISSOLUTION)
+        for lines in self._memory.values():
+            blurred = [re.sub(rf"^({re.escape(MARK)} Общая мысль, продолжает) [^:]+:",
+                              rf"\1 {SOMEONE}:", line) for line in lines]
+            lines.clear()
+            lines.extend(blurred)
+        self._tell_all("Q-5. Уже нельзя надёжно сказать, кто продолжает мысль. Новые общие акты"
+                       " остановлены. Выйти может каждый: /отозвать.")
+        self._report("Диагноз Q-5, код QX-003. Новые совместные акты заблокированы, выход свободен.")
+        self._changed()
+
+    # --- вывод ---
+
+    def _tell(self, who: str, text: str) -> None:
+        self._memory[who].append(f"{MARK} {text}")
+
+    def _tell_all(self, text: str) -> None:
+        for who in self._space.members:
+            self._tell(who, text)

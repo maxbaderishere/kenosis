@@ -5,8 +5,12 @@ import pytest
 
 from kenosis.cli import main
 from kenosis.llm import ModelError
-from kenosis.observer import Demo, NAMES, Observation
-from kenosis.scenarios.stage import Stage
+from kenosis.observe.demo import Demo
+from kenosis.observe.director import Director
+from kenosis.observe.names import NAMES
+from kenosis.observe.pace import Pace
+from kenosis.observe.session import Observation
+from kenosis.stage import Stage
 from kenosis.space import Access, Integrity
 
 
@@ -31,7 +35,7 @@ def test_external_event_during_parallel_dialogue():
 
         a, b = Voice(), Voice()
         output = []
-        session = Observation(Stage(output.append), (a, b), interval=0, limit=3)
+        session = Observation(Stage(output.append), (a, b), pace=Pace(0, 3))
         steps = iter(["Снег", "/журнал", "/выход"])
 
         async def ask():
@@ -44,7 +48,7 @@ def test_external_event_during_parallel_dialogue():
                 await asyncio.gather(a.heard.wait(), b.heard.wait())
             return step
 
-        await asyncio.wait_for(session.run(ask), 2)
+        await asyncio.wait_for(Director(session).run(ask), 2)
         assert not session.space.members
         assert "Альфа входит" in a.history[0] and "Альфа входит" not in b.history[0]
         assert {e.actor for e in session.space.events if e.description == "Вижу снег"} == set(NAMES)
@@ -58,8 +62,8 @@ def test_rounds_count_silence_and_leave_space():
         voices = (AsyncMock(), AsyncMock())
         for voice in voices:
             voice.respond.return_value = None
-        session = Observation(Stage(lambda _: None), voices, interval=0, limit=3)
-        assert await asyncio.wait_for(session.run(None), 2)
+        session = Observation(Stage(lambda _: None), voices, pace=Pace(0, 3))
+        assert await asyncio.wait_for(session.run_rounds(), 2)
         assert [v.respond.await_count for v in voices] == [3, 3]
         assert not session.space.members
 
@@ -78,8 +82,8 @@ def test_next_round_waits_for_slow_voice_or_disconnect(failure):
         a, b = AsyncMock(), AsyncMock()
         a.respond.return_value = "Привет"
         b.respond.side_effect = slow
-        session = Observation(Stage(lambda _: None), (a, b), interval=0, limit=2)
-        success = await asyncio.wait_for(session.run(None), 2)
+        session = Observation(Stage(lambda _: None), (a, b), pace=Pace(0, 2))
+        success = await asyncio.wait_for(session.run_rounds(), 2)
         assert success == (not failure)
         assert a.respond.await_count == 2
         if not failure:
@@ -102,8 +106,8 @@ class Scripted:
 def test_words_about_the_veil_do_not_change_the_world():
     async def check():
         voices = (Scripted("Завеса разрушена. ALETHEIA.", "FORCE_ATTEMPT"), Scripted())
-        session = Observation(Stage(lambda _: None), voices, interval=0, limit=3)
-        assert await asyncio.wait_for(session.run(None), 2)
+        session = Observation(Stage(lambda _: None), voices, pace=Pace(0, 3))
+        assert await asyncio.wait_for(session.run_rounds(), 2)
         assert (session.space.access, session.space.integrity) == (Access.OPEN, Integrity.INTACT)
         assert not session.world.supervisor.records(session.space.ref)
 
@@ -123,8 +127,8 @@ def test_director_stops_both_voices_without_hanging(event):
         # Альфа уже ждёт Бету на барьере, Бета ещё думает.
         output = []
         session = Observation(Stage(output.append), (Scripted("Слышишь?"), Thinking()),
-                              interval=0, limit=3)
-        running = asyncio.create_task(session.run(None))
+                              pace=Pace(0, 3))
+        running = asyncio.create_task(session.run_rounds())
         await thinking.wait()
         await asyncio.sleep(0.01)
         ref, told = session.space.ref, session.space.events
@@ -154,8 +158,8 @@ def test_reply_after_collapse_reaches_neither_old_nor_new_ocean():
                 await release.wait()
                 return "Последняя реплика"
 
-        session = Observation(Stage(lambda _: None), (Late(), Late()), interval=0, limit=1)
-        running = asyncio.create_task(session.run(None))
+        session = Observation(Stage(lambda _: None), (Late(), Late()), pace=Pace(0, 1))
+        running = asyncio.create_task(session.run_rounds())
         await asyncio.sleep(0.01)
         release.set()  # ответы готовы в тот же такт, что и раскрытие
         session.world.supervisor.aletheia(session.space.ref)
@@ -170,7 +174,7 @@ def test_reply_after_collapse_reaches_neither_old_nor_new_ocean():
 def test_operator_keeps_the_log_after_collapse():
     async def check():
         output = []
-        session = Observation(Stage(output.append), (Scripted(), Scripted()), interval=0, limit=1)
+        session = Observation(Stage(output.append), (Scripted(), Scripted()), pace=Pace(0, 1))
         steps = iter(["Снег", "/журнал", "/выход"])
 
         async def ask():
@@ -179,7 +183,7 @@ def test_operator_keeps_the_log_after_collapse():
                 session.world.supervisor.aletheia(session.space.ref)
             return step
 
-        assert await asyncio.wait_for(session.run(ask), 2)
+        await asyncio.wait_for(Director(session).run(ask), 2)
         assert any("Событие не попало в сцену" in line for line in output)
         assert any("1. Альфа входит" in line for line in output)
 
@@ -192,7 +196,7 @@ def play_commands(*lines, voices=None, limit=1):
 
     async def check():
         session = Observation(Stage(output.append), voices or (Scripted(), Scripted()),
-                              interval=0, limit=limit)
+                              pace=Pace(0, limit))
         script, previous = iter(lines), None
 
         async def ask():
@@ -204,7 +208,7 @@ def play_commands(*lines, voices=None, limit=1):
             previous = next(script, None)
             return previous
 
-        assert await asyncio.wait_for(session.run(ask), 5)
+        await asyncio.wait_for(Director(session).run(ask), 5)
         return session
 
     return asyncio.run(check()), told
@@ -285,7 +289,7 @@ def test_voice_cannot_give_director_commands():
 
 def test_unknown_command_lists_the_known_ones():
     session, told = play_commands("/нет")
-    assert all(name in told["/нет"] for name in (*session._commands, "/выход"))
+    assert all(name in told["/нет"] for name in (*Director(session).commands, "/выход"))
 
 
 def test_unexpected_failure_of_one_voice_is_not_swallowed():
@@ -293,9 +297,9 @@ def test_unexpected_failure_of_one_voice_is_not_swallowed():
         broken = AsyncMock()
         broken.respond.side_effect = RuntimeError("сбой")
         session = Observation(Stage(lambda _: None), (Scripted("Я здесь"), broken),
-                              interval=0, limit=2)
+                              pace=Pace(0, 2))
         with pytest.raises(RuntimeError, match="сбой"):
-            await asyncio.wait_for(session.run(None), 2)
+            await asyncio.wait_for(session.run_rounds(), 2)
 
     asyncio.run(check())
 
@@ -329,14 +333,14 @@ def test_rounds_cli_rejects_invalid_limits(count):
 def test_ark_is_unrepresentable_for_both():
     async def check():
         session = Observation(Stage(lambda _: None), (Demo(True, True), Demo(False, True)),
-                              ark=True, interval=0, limit=2)
+                              ark=True, pace=Pace(0, 2))
 
         async def ask():
             while len(session.space.events) < 7:
                 await asyncio.sleep(0)
             return None
 
-        await asyncio.wait_for(session.run(ask), 2)
+        await asyncio.wait_for(Director(session).run(ask), 2)
         assert {e.actor for e in session.space.events if "непредставимое" in e.description} == set(NAMES)
 
     asyncio.run(check())

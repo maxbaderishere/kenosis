@@ -23,6 +23,7 @@ from kenosis.qualia.journal import (
     Dispatched,
     Ended,
     GrantRecord,
+    Imposed,
     IncidentRaised,
     Journal,
     Opened,
@@ -126,6 +127,31 @@ class Coordinator:
     def propose(self, terms: Terms) -> None:
         if terms.level > self.runtime.max_level:
             raise self._denied(Denial.RUNTIME, terms, f"{self.runtime.name} до {self.runtime.max_level}")
+        self._register(terms)
+
+    def impose(self, terms: Terms) -> None:
+        """Открыть договор без согласия участников. Это вмешательство ведущего, а не QUALIA.
+
+        Предел сборки здесь не действует, калибровки нет. Остальные проверки те же: сцена
+        открыта, участники известны. Отозвать навязанное может каждый, как и обычный договор.
+        """
+        self._register(terms)
+        self.journal.append(Imposed(terms.key))
+
+    async def limit_depth(self, runtime: Runtime) -> None:
+        """Сменить сборку на ходу. Договоры глубже нового предела закрываются сразу."""
+        self.runtime = runtime
+        deeper = [
+            r.terms for r in self.journal.grants.values()
+            if r.ended is None and r.terms.level > runtime.max_level
+        ]
+        for terms in deeper:
+            self._end(terms.key, "QUALIA", "предел сборки понижен")
+        await asyncio.gather(
+            *(self._links[w].halt(t.key) for t in deeper for w in t.members if w in self._links)
+        )
+
+    def _register(self, terms: Terms) -> None:
         self._require_open_space(terms)
         if terms.clock_epoch != self.clock.epoch:
             raise self._denied(Denial.CLOCK_LOST, terms, terms.clock_epoch)
@@ -299,12 +325,12 @@ class Coordinator:
 
     # --- DRAINING / CLOSED ---
 
-    async def revoke(self, grant: GrantKey, by: str) -> None:
+    async def revoke(self, grant: GrantKey, by: str, reason: str = "отзыв") -> None:
         """Отозвать согласие. Запись в журнале появляется раньше любого ожидания."""
         record = self.journal.grants[grant]
         if by not in record.terms.members:
             raise self._denied(Denial.NOT_A_SUBJECT, record.terms, by)
-        self._end(grant, by, "отзыв")
+        self._end(grant, by, reason)
         await asyncio.gather(
             *(self._links[w].halt(grant) for w in record.terms.members if w in self._links)
         )

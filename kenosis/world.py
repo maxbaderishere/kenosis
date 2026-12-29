@@ -142,6 +142,11 @@ class World:
             await self.coordinator.calibrate(terms.key)
         return terms.key
 
+    async def limit_depth(self, runtime: Runtime) -> None:
+        """Сменить сборку протокола на ходу. Перезапуск координатора её сохранит."""
+        self._runtime = runtime
+        await self.coordinator.limit_depth(runtime)
+
     def restart_coordinator(self, epoch: str, start: int = 0) -> Coordinator:
         """Перезапуск: журнал пережил сбой, шкала времени и готовности — нет."""
         self.coordinator = Coordinator(

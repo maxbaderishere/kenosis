@@ -42,6 +42,13 @@ class Opened:
 
 
 @dataclass(frozen=True, slots=True)
+class Imposed:
+    """Договор открыт вмешательством ведущего. Согласий в нём нет, и журнал их не выдумывает."""
+
+    grant: GrantKey
+
+
+@dataclass(frozen=True, slots=True)
 class Admitted:
     act: Act
     at: int
@@ -95,7 +102,7 @@ class SessionClosed:
 
 
 Entry = (
-    Proposed | Consented | Opened | Admitted | Dispatched | Received | Ended | IncidentRaised
+    Proposed | Consented | Opened | Imposed | Admitted | Dispatched | Received | Ended | IncidentRaised
     | Withdrawn | SessionDraining | SessionClosed
 )
 
@@ -105,6 +112,7 @@ class GrantRecord:
     terms: Terms
     consents: set[str] = field(default_factory=set)
     opened: bool = False
+    imposed: bool = False
     ended: str | None = None
     spent: int = 0
 
@@ -163,6 +171,8 @@ class Journal:
                 self.grants[grant].consents.add(by)
             case Opened(grant):
                 self.grants[grant].opened = True
+            case Imposed(grant):
+                self.grants[grant].opened = self.grants[grant].imposed = True
             case Admitted(act, at):
                 self.acts[act.key] = ActRecord(act, index, at)
                 self.grants[act.grant].spent += 1

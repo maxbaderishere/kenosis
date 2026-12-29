@@ -5,7 +5,7 @@ import re
 
 from kenosis.clocks import run_virtual
 from kenosis.console import converse
-from kenosis.scenarios import Stage
+from kenosis.stage import Stage
 
 
 def _session(*commands: tuple[int, str]) -> tuple[str, str, str]:

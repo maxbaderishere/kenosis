@@ -6,7 +6,8 @@ import pytest
 
 from kenosis.clocks import run_virtual
 from kenosis.console import converse
-from kenosis.scenarios import SCENARIOS, Stage
+from kenosis.scenarios import SCENARIOS
+from kenosis.stage import Stage
 
 FACTS = {
     "ocean": ["Переживаний у Провиденс: 0", "у каждого своё", "душа-секунд 7.0"],

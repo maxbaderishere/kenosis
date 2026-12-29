@@ -1,0 +1,183 @@
+"""Пульт ведущего: строки с клавиатуры становятся событиями среды и командами."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+
+from kenosis.errors import NullSpaceError, SpaceError
+from kenosis.observe.depth import parse_level
+from kenosis.observe.ocean import CALM, ICE, WATER, told
+from kenosis.observe.session import Observation
+from kenosis.qualia.terms import QLevel
+from kenosis.space import Access, SceneObject
+from kenosis.terminal import Ask
+
+EXIT = "/выход"
+
+
+@dataclass(frozen=True, slots=True)
+class Command:
+    """Команда ведущего. Её вводят с клавиатуры: реплика голоса командой не становится."""
+
+    about: str
+    run: Callable[[str], Awaitable[None]]
+    needs_ocean: bool = False  # в закрытом океане не действует
+
+
+class Director:
+    def __init__(self, session: Observation) -> None:
+        self._session = session
+        self._stage = session.stage
+        self.commands = {
+            "/статус": Command("доступ и целостность океана, расход запросов", self._status),
+            "/попытка": Command("принудительное воздействие, Завеса выдержит", self._force, True),
+            "/раскрытие": Command("LΩ попадает в среду, океан разрушится", self._reveal, True),
+            "/раскол": Command("две версии воды под одним номером", self._split, True),
+            "/телеметрия": Command("потерять или вернуть телеметрию", self._telemetry, True),
+            "/сверить": Command("сверить сцену и снять изоляцию", self._reconcile, True),
+            "/уровень": Command("глубина связи и её потолок, например /уровень Q-4", self._limit, True),
+            "/принудить": Command("поднять глубину без согласия, вплоть до /принудить Q-5",
+                                  self._impose, True),
+            "/закрыть": Command("закрыть океан штатно", self._close, True),
+            "/новый": Command("открыть следующий океан и впустить всех", self._renew),
+            "/журнал": Command("общая лента этого океана", self._show_events),
+            "/ведущий": Command("внешний журнал по всем океанам", self._show_records),
+            "/помощь": Command("этот список", self._help),
+        }
+        if session.can_admit:
+            self.commands["/впустить"] = Command("новый участник, например /впустить Гамма",
+                                                 self._admit, True)
+
+    async def run(self, ask: Ask) -> None:
+        """Вести беседу, пока ведущий не выйдет или ввод не закончится."""
+        await self._session.begin()
+        try:
+            self._stage.offer(self._hints())
+            await self._help("")
+            while (raw := await ask()) is not None:
+                line = "".join(c for c in raw if c.isprintable()).strip()
+                if line.lower() == EXIT:
+                    return
+                if line:
+                    await self.handle(line)
+        finally:
+            await self._session.part()
+
+    async def handle(self, line: str) -> None:
+        if not line.startswith("/"):
+            self._inject(line)
+            return
+        word, _, rest = line.partition(" ")
+        command, space = self.commands.get(word.lower()), self._session.space
+        if command is None:
+            self._stage.note(f"Команды {word} нет.")
+            await self._help("")
+        elif command.needs_ocean and space.access is Access.CLOSED:
+            self._stage.note(f"{space.ref} уже закрыт. Следующий океан откроет /новый.")
+        else:
+            await command.run(rest.strip())
+
+    def _hints(self) -> tuple[str, ...]:
+        levels = (f"{command} Q-{n}" for command, top in (("/уровень", 4), ("/принудить", 5))
+                  for n in range(1, top + 1))
+        return (*self.commands, f"/сверить {CALM}", f"/сверить {ICE}", *levels, EXIT)
+
+    def _inject(self, text: str) -> None:
+        try:
+            self._session.space.inject(text)
+        except SpaceError as refusal:
+            self._stage.log(refusal.level, f"Событие не попало в сцену. {refusal}.")
+
+    # --- команды ---
+
+    async def _help(self, _: str) -> None:
+        self._stage.note("Обычный текст — событие среды, его увидят все голоса. Команды:")
+        self._stage.rows([
+            *((name, command.about) for name, command in self.commands.items()),
+            (EXIT, "завершить сеанс"),
+        ])
+
+    async def _status(self, _: str) -> None:
+        self._session.show_state()
+        spent = ", ".join(f"{v.who} {v.calls}" for v in self._session.voices.values())
+        self._stage.note(f"Запросов: {spent}.")
+        self._stage.note("\n" + self._session.world.supervisor.card(self._session.space.ref))
+
+    async def _force(self, _: str) -> None:
+        await self._session.force_attempt()
+        self._stage.note("Завеса выдержала. Беседа завершена, океан цел. Новую начнёт /новый.")
+        self._session.show_state()
+
+    async def _reveal(self, _: str) -> None:
+        self._session.world.supervisor.aletheia(self._session.space.ref)
+
+    async def _split(self, _: str) -> None:
+        space = self._session.space
+        water = space.look(self._session.names[0], WATER)
+        other = ICE if water.state != ICE else CALM
+        self._session.world.supervisor.attest(space.ref, SceneObject(WATER, water.version, other))
+        self._stage.note(
+            f"Подтверждены две воды версии {water.version}: «{water.state}» и «{other}»."
+            f" Согласовать: /сверить {water.state} или /сверить {other}."
+        )
+        self._session.show_state()
+
+    async def _telemetry(self, _: str) -> None:
+        watch, ref = self._session.world.supervisor, self._session.space.ref
+        if watch.dark(ref):
+            watch.telemetry_restored(ref)
+            self._stage.note("Телеметрия вернулась. Изоляцию снимет /сверить.")
+        else:
+            watch.telemetry_lost(ref)
+            self._stage.note("Телеметрия пропала. Цел ли океан, снаружи больше не видно.")
+        self._session.show_state()
+
+    async def _reconcile(self, agreed: str) -> None:
+        watch, space = self._session.world.supervisor, self._session.space
+        if space.access is Access.OPEN:
+            self._stage.note("Сверять нечего: океан открыт.")
+        elif watch.dark(space.ref):
+            self._stage.note("Без телеметрии проверить сцену нечем. Сначала верните её: /телеметрия.")
+        elif space.conflicts and not agreed:
+            self._stage.note("Назовите согласованное состояние воды, например: /сверить гладь.")
+        else:
+            await watch.restore(space.ref, dict.fromkeys(space.conflicts, agreed))
+            self._session.show_state()
+
+    async def _limit(self, raw: str) -> None:
+        try:
+            if raw:
+                await self._session.bond.limit(parse_level(raw))
+        except NullSpaceError as refusal:
+            self._stage.log(refusal.level, f"Потолок не изменён: {refusal}.")
+        self._stage.note(self._session.bond.describe())
+
+    async def _impose(self, raw: str) -> None:
+        try:
+            await self._session.bond.impose(parse_level(raw))
+        except NullSpaceError as refusal:
+            self._stage.log(refusal.level, f"Глубина не изменена: {refusal}.")
+
+    async def _close(self, _: str) -> None:
+        self._session.world.directory.close(self._session.space.ref)
+
+    async def _renew(self, _: str) -> None:
+        await self._session.renew()
+
+    async def _admit(self, request: str) -> None:
+        name, _, slot = request.partition("=")
+        try:
+            await self._session.admit(name, slot.strip())
+        except ValueError as error:
+            self._stage.note(f"{error}.")
+
+    async def _show_events(self, _: str) -> None:
+        for event in self._session.space.events:
+            self._stage.note(f"{event.index}. {told(event)}")
+
+    async def _show_records(self, _: str) -> None:
+        watch = self._session.world.supervisor
+        refs = (ocean.space.ref for ocean in self._session.oceans)
+        reports = [watch.render(ref) for ref in refs if watch.records(ref)]
+        self._stage.note("\n" + "\n\n".join(reports) if reports else "Событий ведущего пока не было.")

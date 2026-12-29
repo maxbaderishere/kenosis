@@ -1,66 +1,163 @@
-"""Командная строка: список сценариев, запуск, консоль."""
+"""Командная строка. Без аргументов открывается приложение, где есть всё сразу.
+
+Каждая команда импортирует своё сама: словарю не нужно ждать загрузки PyTorch.
+"""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
-from kenosis.console import converse
-from kenosis.lexicon import look_up
-from kenosis.scenarios import SCENARIOS, Stage
+from kenosis.stage import Stage
+from kenosis.stories import STORIES
 from kenosis.terminal import terminal_writer
+
+Run = Callable[[argparse.Namespace, Stage], int]  # возвращает код выхода
+
+
+class UsageError(Exception):
+    """Команда не может начаться с такими аргументами."""
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stdin):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")  # консоль Windows по умолчанию не UTF-8
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.command is None:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            parser.error("приложению нужен терминал, для скриптов выберите команду")
+        from kenosis.app import KenosisApp
+        KenosisApp().run()
+        return 0
+    run: Run = args.run
+    try:
+        return run(args, Stage(terminal_writer(getattr(args, "color", "auto"))))
+    except UsageError as error:
+        parser.error(str(error))
+
+
+def _parser() -> argparse.ArgumentParser:
     colors = argparse.ArgumentParser(add_help=False)
     colors.add_argument("--color", choices=("auto", "always", "never"),
                         default=argparse.SUPPRESS, help="цвет вывода (по умолчанию auto)")
     parser = argparse.ArgumentParser(prog="kenosis", parents=[colors],
-                                     description="Провиденс, QUALIA, Нулевые пространства")
-    commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("list", parents=[colors], help="показать сценарии")
-    run = commands.add_parser("run", parents=[colors], help="разыграть сценарии")
-    run.add_argument("names", nargs="+", choices=[*SCENARIOS, "all"], metavar="имя|all")
-    commands.add_parser("console", parents=[colors], help="войти в Белый океан Габриэлом")
-    observe = commands.add_parser("observe", parents=[colors], help="запустить Нулевое пространство и управлять им извне")
+                                     description="Провиденс, QUALIA, Нулевые пространства",
+                                     epilog="Без команды открывается приложение с меню.")
+    commands = parser.add_subparsers(dest="command")
+
+    def command(name: str, run: Run, about: str) -> argparse.ArgumentParser:
+        added = commands.add_parser(name, parents=[colors], help=about)
+        added.set_defaults(run=run)
+        return added
+
+    command("list", _list, "показать сценарии")
+    _play_options(command("play", _play, "разыграть сюжет с персонажами"))
+    command("run", _run, "разыграть сценарии").add_argument("names", nargs="+", metavar="имя|all")
+    command("console", _console, "войти в Белый океан Габриэлом")
+    _observe_options(command("observe", _observe, "запустить Нулевое пространство и управлять им извне"))
+    command("lexicon", _lexicon, "словарь Плеромы").add_argument(
+        "term", nargs="?", default="", help="часть имени, например tehom")
+    return parser
+
+
+def _play_options(play: argparse.ArgumentParser) -> None:
+    play.add_argument("story", choices=STORIES)
+    play.add_argument("--live", action="store_true", help="подключить API моделей с инструментами")
+    play.add_argument("--brain", action="append", default=[], metavar="ИМЯ=A|B",
+                      help="слот модели для персонажа с --live, по умолчанию A")
+    play.add_argument("--rounds", type=int, choices=range(1, 11), default=2, metavar="N",
+                      help="предел раундов от 1 до 10, по умолчанию 2")
+
+
+def _observe_options(observe: argparse.ArgumentParser) -> None:
+    observe.add_argument("names", nargs="*", metavar="ИМЯ", help="состав, по умолчанию Альфа и Бета")
+    observe.add_argument("--brain", action="append", default=[], metavar="ИМЯ=A|B|LOCAL",
+                         help="с --live слот модели или LOCAL без запросов, по умолчанию A и B по очереди")
     observe.add_argument("--ark", action="store_true", help="сценарий «У Завесы»")
     observe.add_argument("--live", action="store_true", help="отправлять события в API вместо локальной демонстрации")
     observe.add_argument("--sonnet", action="store_true",
-                         help="с --live использовать платный Claude Sonnet 5.6 для обоих голосов")
+                         help="с --live использовать платный Claude Sonnet 5.6 для всех голосов")
+    observe.add_argument("--endless", action="store_true",
+                         help="бесконечный диалог Claude Sonnet 5.6 без предела запросов, платно")
+    observe.add_argument("--level", type=int, choices=range(5), default=1, metavar="N",
+                         help="потолок глубины связи Q-0…Q-4, по умолчанию 1")
     observe.add_argument("--rounds", type=int, choices=range(1, 11), metavar="N",
                          help="без ввода с клавиатуры, по N запросов на голос (1–10)")
-    lexicon = commands.add_parser("lexicon", parents=[colors], help="словарь Плеромы")
-    lexicon.add_argument("term", nargs="?", default="", help="часть имени, например tehom")
-    args = parser.parse_args(argv)
-    write = terminal_writer(getattr(args, "color", "auto"))
-    stage = Stage(write)
 
-    if args.command == "list":
-        stage.rows((s.name, s.title) for s in SCENARIOS.values())
-    elif args.command == "run":
-        for name in SCENARIOS if "all" in args.names else args.names:
-            write(f"\n═══ {SCENARIOS[name].title} ═══")
-            SCENARIOS[name].run(stage)
-    elif args.command == "observe":
-        from kenosis.observer import observe_session
-        try:
-            if not asyncio.run(observe_session(stage, live=args.live, ark=args.ark,
-                                               rounds=args.rounds, sonnet=args.sonnet)):
-                return 1
-        except ValueError as error:
-            parser.error(str(error))
-    elif args.command == "lexicon":
-        found = look_up(args.term)
-        for term in found:
-            write(f"{term.name}\n    {term.expansion or 'буквенная расшифровка не утверждена'}\n    {term.meaning}")
-        if not found:
-            write(f"В словаре нет имени «{args.term}».")
-            return 1
-    else:
-        asyncio.run(converse(stage=stage))
+
+# --- команды ---
+
+
+def _list(_: argparse.Namespace, stage: Stage) -> int:
+    from kenosis.scenarios import SCENARIOS
+
+    stage.rows((s.name, s.title) for s in SCENARIOS.values())
+    stage.rows((f"play {key}", story.title) for key, story in STORIES.items())
     return 0
+
+
+def _play(args: argparse.Namespace, stage: Stage) -> int:
+    from kenosis.llm import ModelError
+    from kenosis.play import play_session
+
+    try:
+        asyncio.run(play_session(STORIES[args.story](), stage, args.rounds, args.live, args.brain))
+    except ValueError as error:
+        raise UsageError(str(error)) from error
+    except ModelError as error:
+        stage.log("ERROR", str(error))
+        return 1
+    return 0
+
+
+def _run(args: argparse.Namespace, stage: Stage) -> int:
+    from kenosis.scenarios import SCENARIOS
+
+    if unknown := [name for name in args.names if name not in (*SCENARIOS, "all")]:
+        raise UsageError(f"нет сценария {', '.join(unknown)}, доступны: {', '.join(SCENARIOS)}, all")
+    for name in SCENARIOS if "all" in args.names else args.names:
+        stage.banner(SCENARIOS[name].title)
+        SCENARIOS[name].run(stage)
+    return 0
+
+
+def _console(_: argparse.Namespace, stage: Stage) -> int:
+    from kenosis.console import converse
+
+    asyncio.run(converse(stage=stage))
+    return 0
+
+
+def _observe(args: argparse.Namespace, stage: Stage) -> int:
+    from kenosis.observe.casting import Voices
+    from kenosis.observe.launch import observe_session
+    from kenosis.observe.names import NAMES
+    from kenosis.qualia.terms import QLevel
+
+    if args.sonnet and not args.live:
+        raise UsageError("Для платного режима --sonnet нужен --live")
+    voices = (Voices.ENDLESS if args.endless else Voices.SONNET if args.sonnet
+              else Voices.LIVE if args.live else Voices.LOCAL)
+    try:
+        done = asyncio.run(observe_session(
+            stage, voices, ark=args.ark, rounds=args.rounds, names=args.names or NAMES,
+            brains=args.brain, ceiling=QLevel(args.level),
+        ))  # fmt: skip
+    except ValueError as error:
+        raise UsageError(str(error)) from error
+    return 0 if done else 1
+
+
+def _lexicon(args: argparse.Namespace, stage: Stage) -> int:
+    from kenosis.lexicon import look_up
+
+    found = look_up(args.term)
+    for term in found:
+        stage.line(str(term))
+    if not found:
+        stage.line(f"В словаре нет имени «{args.term}».")
+    return 0 if found else 1

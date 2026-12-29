@@ -18,7 +18,8 @@ from kenosis.errors import Level
 from kenosis.parokhet import VeilEvent
 from kenosis.qualia.coordinator import Coordinator
 from kenosis.qualia.journal import (
-    Admitted, Entry, Journal, Received, SessionClosed, SessionDraining, Withdrawn,
+    Admitted, Entry, Imposed, IncidentRaised, Journal, Received, SessionClosed, SessionDraining,
+    Withdrawn,
 )  # fmt: skip
 from kenosis.qualia.terms import ActKey, Outcome, ReceiptStatus
 from kenosis.space import Access, Integrity, NullSpace, SceneObject, SpaceDirectory, SpaceRef
@@ -200,6 +201,16 @@ class Supervisor:
         match entry:
             case Admitted(act, _):
                 self._note(INFO, act.space, "admitted", act=act.key)
+            case Imposed(grant):
+                terms = journal.grants[grant].terms
+                self._note(
+                    Level.CRITICAL, terms.space,
+                    f"SIMULATOR ONLY / {grant.grant_id} / {terms.level} IMPOSED / NO CONSENT",
+                    grant.session_id,
+                )  # fmt: skip
+            case IncidentRaised(session_id, incident):
+                if grants := journal.session(session_id):
+                    self._note(Level.WARN, grants[0].terms.space, f"Incident / {incident}", session_id)
             case Withdrawn(key):
                 self._note(INFO, journal.acts[key].act.space, "withdrawn", act=key)
             case Received(key, receipt):

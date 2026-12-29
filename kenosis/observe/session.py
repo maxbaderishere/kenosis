@@ -1,0 +1,206 @@
+"""Сеанс наблюдения: мир, состав голосов и смена океанов. Оператор остаётся снаружи."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from functools import partial
+
+from kenosis.learning.sensorium import understanding
+from kenosis.llm import Model
+from kenosis.observe.bond import Bond
+from kenosis.observe.depth import bench
+from kenosis.observe.names import NAMES, distinct, new_name
+from kenosis.observe.ocean import RENEWED, TWO_RECORDS, Ocean
+from kenosis.observe.pace import Pace
+from kenosis.observe.voice import Memory, Voice
+from kenosis.qualia.adapter import Sensorium
+from kenosis.qualia.terms import QLevel, Terms
+from kenosis.space import Access, Integrity, NullSpace, Presence
+from kenosis.stage import Stage
+from kenosis.world import World
+
+_ACCESS = {Access.OPEN: "открыт", Access.ISOLATED: "изолирован до проверки", Access.CLOSED: "закрыт"}
+_INTEGRITY = {
+    Integrity.INTACT: "цела", Integrity.DEGRADED: "нарушена", Integrity.COLLAPSED: "разрушена",
+}  # fmt: skip
+
+# Подготовить голос и органы чувств новичка: имя и, если назван, слот модели.
+Recruit = Callable[[str, str], Awaitable[tuple[Model, Sensorium]]]
+
+
+class Observation:
+    def __init__(self, stage: Stage, models: Sequence[Model], *, names: Sequence[str] = NAMES,
+                 sensoria: Mapping[str, Sensorium] | None = None, recruit: Recruit | None = None,
+                 ark: bool = False, pace: Pace = Pace(),
+                 ceiling: QLevel = QLevel.SENSORY) -> None:
+        cast = distinct(names)
+        if not cast:
+            raise ValueError("Нужен хотя бы один участник")
+        self.stage = stage
+        self.voices: dict[str, Voice] = {}
+        self.oceans: list[Ocean] = []
+        self._sensoria = dict(sensoria or {})
+        self._recruit = recruit
+        self._ark = ark
+        self._pace = pace
+        self._memory: dict[str, Memory] = {}
+        self._talks: list[asyncio.Task[bool]] = []
+        self._listeners: list[asyncio.Task[None]] = []
+        self._talking = False
+        self.world = World(runtime=bench(ceiling))
+        self.world.directory.closed.subscribe(self._space_closed)
+        for name, model in zip(cast, models, strict=True):
+            self._embody(name, model)
+        self._open_ocean()
+
+    # --- состояние ---
+
+    @property
+    def names(self) -> list[str]:
+        return list(self.voices)
+
+    @property
+    def ocean(self) -> Ocean:
+        return self.oceans[-1]
+
+    @property
+    def space(self) -> NullSpace:
+        return self.ocean.space
+
+    @property
+    def bond(self) -> Bond:
+        return self.ocean.bond
+
+    @property
+    def can_admit(self) -> bool:
+        return self._recruit is not None
+
+    def show_state(self) -> None:
+        """Одна строка о целостности. Ведущий видит и правду, и то, что доступно снаружи."""
+        seen = self.world.supervisor.observed(self.space.ref)
+        self.stage.status(
+            f"◈ {self.space.ref}. Целостность: {_INTEGRITY[self.space.integrity]}"
+            f" ({self.space.integrity}). Доступ: {_ACCESS[self.space.access]} ({self.space.access})."
+            f" Связь: {self.bond.level}, потолок {self.bond.ceiling}. Снаружи видно: {seen or 'UNKNOWN'}."
+        )
+
+    # --- ход сеанса ---
+
+    async def run_rounds(self) -> bool:
+        """Прожить беседу без ведущего. ``False``: у какого-то голоса отказала модель."""
+        if self._pace.limit is None:
+            raise ValueError("Для автономного запуска нужен предел запросов")
+        await self.begin(asyncio.Barrier(len(self.voices)))
+        try:
+            done, _ = await asyncio.wait(self._talks, return_when=asyncio.FIRST_EXCEPTION)
+            # Голоса, остановленные ведущим, сбоем модели не считаются.
+            return all([talk.result() for talk in done if not talk.cancelled()])
+        finally:
+            await self.part()
+
+    async def begin(self, barrier: asyncio.Barrier | None = None) -> None:
+        self.show_state()
+        await self._show_understanding()
+        self.start_voices(barrier)
+
+    def start_voices(self, barrier: asyncio.Barrier | None = None) -> None:
+        self._talking = True
+        for view in self.ocean.views:
+            self._start_voice(view, barrier)
+
+    async def part(self) -> None:
+        """Остановить всех и вывести из океана, даже если он уже закрыт."""
+        self._silence()
+        await asyncio.gather(*self._talks, return_exceptions=True)
+        for name in self.voices:
+            await self.world.coordinator.leave(self.space.ref, name)
+        # Выход закрыл потоки, поэтому слушатели дочитают прожитое и закончат сами.
+        await asyncio.gather(*self._listeners)
+        self._listeners.clear()
+        self._talks.clear()
+
+    async def renew(self) -> None:
+        """Открыть следующий океан и впустить всех."""
+        self.world.directory.close(self.space.ref)
+        await self.part()
+        self._open_ocean()
+        if not self._ark:
+            self.space.inject(RENEWED)
+        self.show_state()
+        self.start_voices()
+
+    async def force_attempt(self) -> None:
+        """Завеса выдержала воздействие. Завершается эта беседа, сцена цела."""
+        self._silence()
+        session = self.bond.session if self.world.coordinator.journal.session(self.bond.session) else None
+        await self.world.supervisor.force_attempt(self.space.ref, session)
+
+    async def admit(self, raw: str, slot: str = "") -> None:
+        """Впустить новичка в идущую беседу. Остальные говорят, пока он учится.
+
+        ``ValueError`` объясняет, почему войти нельзя. Следов отказ не оставляет.
+        """
+        if self._recruit is None:
+            raise ValueError("В этой беседе состав не меняется")
+        name = new_name(raw, self.voices)
+        self._require_conversation()
+        self.stage.note(f"{name} осваивает LCP. В первый раз это занимает несколько секунд.")
+        model, sensorium = await self._recruit(name, slot)
+        self._require_conversation()  # пока новичок учился, сцена могла измениться
+        self._sensoria[name] = sensorium
+        self._embody(name, model)
+        (view,) = self.ocean.enter(name)
+        self._start_voice(view, None)
+        await self._show_understanding()
+
+    # --- внутреннее ---
+
+    def _embody(self, name: str, model: Model) -> None:
+        """Подключить субъекта. За договор отвечает то, на что согласился сам голос."""
+        self.world.subject(name, sensorium=self._sensoria.get(name), policy=partial(self._agreed, name))
+        self.voices[name] = voice = Voice(name, model, self.stage, self._pace)
+        self._memory[name] = voice.memory
+
+    def _agreed(self, name: str, terms: Terms) -> bool:
+        return self.bond.promised(name, terms)
+
+    def _open_ocean(self) -> None:
+        ocean = Ocean(self.world, self.stage, self._memory, ark=self._ark, changed=self.show_state)
+        self.oceans.append(ocean)
+        ocean.enter(*self.voices)
+        if self._ark:
+            ocean.space.inject(TWO_RECORDS)
+
+    def _start_voice(self, view: Presence, barrier: asyncio.Barrier | None) -> None:
+        voice = self.voices[view.who]
+        self._listeners.append(asyncio.create_task(voice.listen(self.ocean, view)))
+        self._talks.append(asyncio.create_task(voice.talk(self.ocean, barrier)))
+
+    def _silence(self) -> None:
+        """Остановить голоса снаружи. Ответ модели, который ещё в пути, никуда не попадёт."""
+        self._talking = False
+        for talk in self._talks:
+            talk.cancel()
+
+    def _space_closed(self, space: NullSpace) -> None:
+        if space is self.space:
+            self._silence()
+            if space.integrity is Integrity.COLLAPSED:
+                self.stage.log("ERROR", "Связь со сценой потеряна. Причина неизвестна.")
+            self.show_state()
+
+    def _require_conversation(self) -> None:
+        if self.space.access is not Access.OPEN:
+            raise ValueError(f"В {self.space.ref} сейчас не войти, доступ {_ACCESS[self.space.access]}")
+        if not self._talking:
+            raise ValueError("Беседа завершена, новую начнёт /новый")
+
+    async def _show_understanding(self) -> None:
+        """Проверить обученный LCP на нынешнем составе: каждый передаёт каждому."""
+        if len(self._sensoria) < 2:
+            return
+        pairs = await asyncio.to_thread(understanding, dict(self._sensoria))
+        (speaker, listener), worst = min(pairs.items(), key=lambda pair: pair[1])
+        self.stage.note(f"LCP: проверено направлений {len(pairs)}. Слабейшее: {speaker} → {listener},"
+                        f" узнано {worst:.0%} качеств.")

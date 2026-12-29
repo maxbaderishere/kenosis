@@ -13,6 +13,9 @@ class Term:
     expansion: str | None  # None: буквенная расшифровка не утверждена
     meaning: str
 
+    def __str__(self) -> str:
+        return f"{self.name}\n    {self.expansion or 'буквенная расшифровка не утверждена'}\n    {self.meaning}"
+
 
 def load_lexicon() -> tuple[Term, ...]:
     text = files("kenosis").joinpath("data/lexicon.json").read_text(encoding="utf-8")

@@ -1,11 +1,22 @@
-"""Оформление последнего шага вывода. Журнал и расчёт ширины остаются текстовыми."""
+"""Терминал: ввод строки и оформление последнего шага вывода. Журнал и расчёт ширины текстовые."""
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+
+Ask = Callable[[], Awaitable[str | None]]  # следующая строка ввода, ``None`` в конце
+
+
+async def keyboard() -> str | None:
+    try:
+        return await asyncio.to_thread(input)
+    except EOFError:
+        return None
+
 
 _LEVELS = {"INFO": "96", "WARN": "91", "WARNING": "91", "ERROR": "1;91", "CRITICAL": "1;97;41"}
 _COLORS = {

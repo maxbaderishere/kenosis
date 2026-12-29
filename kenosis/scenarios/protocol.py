@@ -13,7 +13,8 @@ from kenosis.qualia.coordinator import SERPENT
 from kenosis.qualia.journal import Entry
 from kenosis.qualia.realm import MirrorRealm, Realm, SynapticRealm
 from kenosis.qualia.terms import Mode, QLevel
-from kenosis.scenarios.stage import Stage, scenario
+from kenosis.scenarios.registry import scenario
+from kenosis.stage import Stage
 from kenosis.space import NullSpace, Presence
 from kenosis.world import World
 

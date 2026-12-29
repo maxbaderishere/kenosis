@@ -11,25 +11,19 @@ import asyncio
 from collections.abc import Awaitable, Callable
 
 from kenosis.errors import QualiaDenied
-from kenosis.learning.sensorium import CHANNELS, learned_sensoria
+from kenosis.learning.sensations import SENSATIONS
+from kenosis.learning.sensorium import learned_sensoria
 from kenosis.null_journal import NullJournal
 from kenosis.providence.core import Providence
 from kenosis.providence.inferno import Inferno, lust_guard
 from kenosis.qualia.journal import ActRecord
 from kenosis.qualia.terms import GrantKey, Mode, Terms
-from kenosis.scenarios.stage import Stage
 from kenosis.space import Presence
+from kenosis.stage import Stage
+from kenosis.terminal import Ask, keyboard
 from kenosis.world import World
 
 G, P = "GABRIEL", "PROVIDENCE"
-SENSATIONS = {
-    "холод": CHANNELS[0],
-    "тепло": CHANNELS[1],
-    "касание": CHANNELS[2],
-    "боль": CHANNELS[3],
-    "прибой": CHANNELS[4],
-    "соль": CHANNELS[5],
-}
 HELP = """  коснуться            опустить руку в воду (увидят все, почувствуете только вы)
   разделить <что>      SYNAPSIS: одно ощущение на двоих
   передать <что>       реконструкция: у неё возникнет своё
@@ -39,16 +33,6 @@ HELP = """  коснуться            опустить руку в воду 
   обрыв                терять её квитанции (повторите, чтобы восстановить)
   уйти                 выйти из океана
   Любой другой текст — просто речь. Ощущения: """ + ", ".join(SENSATIONS)
-
-Ask = Callable[[], Awaitable[str | None]]
-
-
-async def _keyboard() -> str | None:
-    try:
-        return await asyncio.to_thread(input)
-    except EOFError:
-        return None
-
 
 class Shore:
     """Встреча на берегу: команды Габриэла и независимо живущая Провиденс."""
@@ -83,6 +67,11 @@ class Shore:
         }
 
     async def meet(self, ask: Ask) -> None:
+        self._stage.offer((*self._commands, *(f"разделить {name}" for name in SENSATIONS),
+                           *(f"передать {name}" for name in SENSATIONS), "уйти"))
+        # Габриэл внутри сцены: ему видно только то, что доступно снаружи по телеметрии.
+        seen = self.world.supervisor.observed(self.space.ref) or "UNKNOWN"
+        self._stage.status(f"◈ {self.space.ref}. Доступ: {self.space.access}. Снаружи видно: {seen}.")
         self._start(self._she_watches(self._view))
         self._start(self._she_speaks_first())
         while (line := await ask()) is not None:
@@ -206,7 +195,7 @@ class Shore:
         task.add_done_callback(self._tasks.discard)
 
 
-async def converse(ask: Ask = _keyboard, stage: Stage | None = None) -> None:
+async def converse(ask: Ask = keyboard, stage: Stage | None = None) -> None:
     stage = stage or Stage()
     shore = Shore(stage)
     stage.scene("Белый океан")

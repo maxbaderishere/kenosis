@@ -14,7 +14,8 @@ from kenosis.learning.sensorium import learned_sensoria
 from kenosis.parokhet import Layer
 from kenosis.providence.purgatorium import Purgatorium, Signs
 from kenosis.rakia import IncompatibleForm, TrialsSuspended, request_entry
-from kenosis.scenarios.stage import Stage, scenario
+from kenosis.scenarios.registry import scenario
+from kenosis.stage import Stage
 from kenosis.subject import Subject
 from kenosis.world import World
 

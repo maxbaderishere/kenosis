@@ -8,7 +8,8 @@ from kenosis.errors import QualiaDenied, SpaceClosed
 from kenosis.parokhet import apophasis
 from kenosis.qualia.terms import ActKey
 from kenosis.scenarios.protocol import COLD, OCEAN, cast, ocean
-from kenosis.scenarios.stage import Stage, scenario
+from kenosis.scenarios.registry import scenario
+from kenosis.stage import Stage
 from kenosis.space import NullSpace
 from kenosis.world import World
 

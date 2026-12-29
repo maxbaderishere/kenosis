@@ -6,42 +6,48 @@ from unittest.mock import patch
 import pytest
 
 from kenosis.llm import ChatModel, Model, ModelError, null_space_rules
-from kenosis.observer import Observation, _remote, observe_session
-from kenosis.scenarios.stage import Stage
+from kenosis.cli import main
+from kenosis.observe.casting import Voices
+from kenosis.observe.launch import observe_session
+from kenosis.observe.pace import Pace
+from kenosis.observe.session import Observation
+from kenosis.providers import remote
+from kenosis.stage import Stage
 
 
 def test_live_credentials(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".env").write_text("GROQ_API_KEY=file\nOPEN_ROUTER_API=router\n", encoding="utf-8-sig")
     with patch.dict("os.environ", {"GROQ_API_KEY": "process"}, clear=True), \
-            patch("kenosis.observer.Observation", autospec=True) as session:
-        asyncio.run(observe_session(Stage(lambda _: None), live=True, ark=False, rounds=1))
+            patch("kenosis.observe.launch.Observation", autospec=True) as session:
+        asyncio.run(observe_session(Stage(lambda _: None), Voices.LIVE, rounds=1))
         a, b = session.call_args.args[1]
         assert (a.base_url, a.api_key) == ("https://api.groq.com/openai/v1", "process")
         assert (b.base_url, b.api_key) == ("https://openrouter.ai/api/v1", "router")
 
 
-def test_sonnet_requires_live_and_uses_only_router(tmp_path, monkeypatch):
+def test_sonnet_requires_live_and_uses_only_router(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     stage = Stage(lambda _: None)
-    with pytest.raises(ValueError, match="--live"):
-        asyncio.run(observe_session(stage, live=False, ark=True, sonnet=True))
+    with pytest.raises(SystemExit) as error:
+        main(["observe", "--sonnet"])
+    assert error.value.code == 2 and "нужен --live" in capsys.readouterr().err
     with patch.dict("os.environ", {"OPEN_ROUTER_API": "test"}, clear=True), \
-            patch("kenosis.observer.Observation", autospec=True) as session:
-        asyncio.run(observe_session(stage, live=True, ark=True, rounds=2, sonnet=True))
+            patch("kenosis.observe.launch.Observation", autospec=True) as session:
+        asyncio.run(observe_session(stage, Voices.SONNET, ark=True, rounds=2))
         a, b = session.call_args.args[1]
         assert a is not b
         assert a == b == ChatModel("https://openrouter.ai/api/v1", "anthropic/claude-sonnet-5.6", "test")
-        assert session.call_args.kwargs["limit"] == 2
+        assert session.call_args.kwargs["pace"].limit == 2
 
 
 def test_custom_endpoint_requires_its_own_key():
     config = {"GROQ_API_KEY": "private", "KENOSIS_A_URL": "https://example.org/v1",
               "KENOSIS_A_MODEL": "custom"}
     with pytest.raises(ValueError, match="KENOSIS_A_KEY"):
-        _remote("A", config)
+        remote("A", config)
     config["KENOSIS_A_KEY"] = "other"
-    assert _remote("A", config) == ChatModel("https://example.org/v1", "custom", "other")
+    assert remote("A", config) == ChatModel("https://example.org/v1", "custom", "other")
 
 
 @pytest.mark.parametrize(("raw", "line"), [(" Вижу\nсвет ", "Вижу свет"), ("[SILENCE]", None)])
@@ -67,7 +73,7 @@ def test_model_only_receives_supplied_view(raw: str, line: str | None) -> None:
 
 
 def test_free_router_requests_direct_response():
-    voice = _remote("B", {"OPEN_ROUTER_API": "test"})
+    voice = remote("B", {"OPEN_ROUTER_API": "test"})
     with patch("kenosis.llm.HTTPSConnection") as https:
         conn = https.return_value
         response = conn.getresponse.return_value
@@ -113,11 +119,11 @@ def test_both_models_get_rules_and_only_their_own_events(tmp_path, monkeypatch):
         return reply
 
     async def play():
-        session = Observation(Stage(lambda _: None), models, interval=0, limit=2)
+        session = Observation(Stage(lambda _: None), models, pace=Pace(0, 2))
         for number in range(40):  # окно в 24 события давно переполнено
             session.space.inject(f"Волна {number}")
         session.world.supervisor.telemetry_lost(session.space.ref)
-        await session.run(None)
+        await session.run_rounds()
 
     with patch.object(ChatModel, "respond", respond):
         asyncio.run(play())

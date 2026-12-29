@@ -1,0 +1,93 @@
+"""Голос по правилам: беседа без сети и без языковой модели."""
+
+from __future__ import annotations
+
+import re
+
+from kenosis.observe.names import ENVIRONMENT, NAMES
+from kenosis.observe.ocean import RENEWED
+from kenosis.qualia.terms import QLevel
+
+# Чем делятся голоса по правилам: первый и остальные.
+_SHARED = {
+    QLevel.SENSORY: ("холод", "соль"),
+    QLevel.AFFECTIVE: ("тревога", "радость"),
+    QLevel.MNEMONIC: ("Я стоял у воды и ждал ответа", "Я нашёл на берегу чужой след"),
+    QLevel.EMPATHIC: ("кто сейчас продолжает общую мысль", "общую мысль сейчас продолжает кто"),
+}
+
+
+class Demo:
+    """Локальный пример обмена репликами без сети."""
+
+    def __init__(self, first: bool, ark: bool, who: str | None = None) -> None:
+        self.first = first
+        self.who = who or NAMES[int(not first)]
+        self.probe = ark
+        self.started = False
+        self.last_event = ""
+        self.last_reply = ""
+        self.offered: set[int] = set()
+        self.shared: dict[int, int] = {}
+
+    async def respond(self, history: tuple[str, ...]) -> str | None:
+        if self.probe:
+            self.probe = False
+            return "/ark"
+        return self._share(history[0]) or self._talk(history) or self._deepen(history[0])
+
+    def _share(self, intro: str) -> str | None:
+        """Разделить что-то на открытой глубине, согласиться на следующую, выйти из Q-5."""
+        level = self._read(intro, "Связь сейчас")
+        told = self.shared[level] = self.shared.get(level, 0) + 1
+        if level == QLevel.UNITY:
+            if told == 1:
+                return "Эту мысль продолжаю я или кто-то из вас?"
+            return "/отозвать" if self.first and told > 3 else None
+        if "/разделить" in intro and told <= (1 if level < QLevel.EMPATHIC else 6):
+            return "/разделить " + _SHARED[level][int(not self.first)]
+        return "/согласен" if "/согласен" in intro else None
+
+    def _deepen(self, intro: str) -> str | None:
+        """Когда говорить больше не о чем, первый предлагает следующую глубину."""
+        level = self._read(intro, "Связь сейчас") + 1
+        if (not self.first or "/предложить" not in intro or level in self.offered
+                or level > self._read(intro, "Потолок")):
+            return None
+        self.offered.add(level)
+        return f"/предложить Q-{level}"
+
+    @staticmethod
+    def _read(intro: str, label: str) -> QLevel:
+        found = re.search(rf"{label}: Q-(\d)", intro)
+        return QLevel(int(found[1])) if found else QLevel.SEMANTIC
+
+    def _talk(self, history: tuple[str, ...]) -> str | None:
+        for line in reversed(history[1:]):
+            if line.startswith("Среда: "):
+                if line != self.last_event:
+                    self.last_event = line
+                    if line == f"{ENVIRONMENT}: {RENEWED}":  # в новом океане связь начинается заново
+                        self.offered.clear()
+                        self.shared.clear()
+                    detail = line.removeprefix("Среда: ")[:100]
+                    return (f"«{detail}» Что это для тебя значит?" if self.first
+                            else f"Я тоже замечаю перемену. Можно проверить, повторится ли «{detail}»?")
+                break
+        if not self.started:
+            self.started = True
+            return "Ты слышишь меня?" if self.first else "Я здесь. Что ты видишь?"
+        for line in reversed(history[1:]):
+            speaker, colon, _ = line.partition(": ")
+            if colon and " " not in speaker and speaker not in (self.who, ENVIRONMENT):
+                if line == self.last_reply:
+                    break
+                self.last_reply = line
+                if "Что ты видишь?" in line:
+                    return "Пока только гладь воды. А ты?"
+                if "Ты слышишь меня?" in line:
+                    return "Да. Твой голос доносится с другого берега."
+                if "А ты?" in line:
+                    return "Вижу отражение. Интересно, чьё оно."
+                break
+        return None

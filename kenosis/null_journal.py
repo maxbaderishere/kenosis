@@ -5,7 +5,7 @@ from __future__ import annotations
 from kenosis.clocks import stamp
 from kenosis.errors import NullSpaceError, QualiaDenied
 from kenosis.qualia.journal import (
-    ActRecord, Admitted, Consented, Dispatched, Ended, Entry, IncidentRaised,
+    ActRecord, Admitted, Consented, Dispatched, Ended, Entry, Imposed, IncidentRaised,
     Opened, Proposed, Received, SessionClosed, SessionDraining, Withdrawn,
 )
 from kenosis.qualia.terms import GrantKey, Outcome
@@ -90,6 +90,8 @@ class NullJournal:
                 self._add(f"{grant} / {by} consented")
             case Opened():
                 self._add(f"{grant} active")
+            case Imposed():
+                self._add(f"{grant} active / NO CONSENT", "CRITICAL")
             case Admitted(act, _):
                 self._add(f"{act.key.act_id} admitted / {grant}")
             case Dispatched(act_key, who):

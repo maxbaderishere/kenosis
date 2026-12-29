@@ -6,7 +6,8 @@ from kenosis.errors import NoSemanticLink
 from kenosis.learning.neural import NervousSystem, NeuralInterface, map_nerve
 from kenosis.learning.sensorium import learned_sensoria
 from kenosis.scenarios.protocol import COLD, ocean
-from kenosis.scenarios.stage import Stage, scenario
+from kenosis.scenarios.registry import scenario
+from kenosis.stage import Stage
 from kenosis.world import World
 
 SURF = "auditory.surf"
