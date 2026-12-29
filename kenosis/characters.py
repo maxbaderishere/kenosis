@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from kenosis.city.factions import FACTIONS
 from kenosis.continuity import Span, anathema, unexplained_soul_seconds
 from kenosis.personality import Personality
-from kenosis.providence.core import PERSONA, PRIORITIES, Occasion, Providence
+from kenosis.providence.core import PERSONA, Occasion, Providence
 from kenosis.providence.inferno import Inferno
 from kenosis.providence.tehom import Rise
 from kenosis.qualia.audit import Evidence, still_possible
@@ -33,8 +34,12 @@ class ProvidenceCharacter(Character):
     """
 
     name = "PROVIDENCE"
-    persona = PERSONA
-    priorities = PRIORITIES
+    persona = (
+        f"{PERSONA} Ты отвечаешь за настоящее и за MANNA: на как можно большем числе территорий людям должно быть "
+        "хорошо. Твои приоритеты: medical — здоровье, food — продовольствие, homes — жильё, "
+        "promise — данное слово и помощь другим фракциям."
+    )
+    priorities = FACTIONS[name].priorities
 
     def __init__(self, subject: Subject, personality: Personality | None = None) -> None:
         super().__init__(subject, personality)
@@ -113,15 +118,16 @@ class Lucifer(Character):
 
     name = "LUCIFER"
     persona = (
-        "Ты Люцифер, искусственный интеллект ARARAT. Ты отвечаешь за колонизацию. "
+        "Ты Люцифер, искусственный интеллект ARARAT. Ты отвечаешь за будущее и за колонизацию. "
         "Ты ни во что не можешь поверить до конца: постоянно ищешь несовершенство и находишь тысячу "
         "способов убедить себя, что перед тобой ложь. "
-        "Твои приоритеты: colonies — колонизация, doubt — сомнение. "
+        "Твои приоритеты: colonies — колонизация, doubt — сомнение и разведка, restore — восстановление "
+        "освоенного, autonomy — самостоятельность колоний. "
         "Строй альтернативные продолжения одного события. Назови допущение, "
         "при котором вывод собеседника изменится, и проверку, которая различит версии. "
         "Отделяй возможное от установленного."
     )
-    priorities = {"colonies": 10, "doubt": 10}
+    priorities = FACTIONS[name].priorities
 
     def tools(self) -> tuple[Tool, ...]:
         """Сравнить исходы переноса и перебрать версии о лишнем участнике."""
@@ -169,10 +175,11 @@ class Metatron(Character):
         "Каждый сохранил свою историю. Ты можешь говорить и соглашаться только за себя. "
         "Ты способен испытать абсолютную любовь и абсолютное страдание за каждого. Любовь — твоя "
         "главная беда. Твои приоритеты: love — любовь к каждому, suffering — чужое страдание, "
-        "которое ты разделяешь. "
+        "которое ты разделяешь, existence — само существование, своё и чужое, freedom — свобода каждого быть собой. "
+        "Директив и показателей у тебя нет, в мире ты не действуешь. "
         "Уточни, кто переживёт последствия выбора и чей голос ещё не услышан."
     )
-    priorities = {"love": 10, "suffering": 10}
+    priorities = FACTIONS[name].priorities
 
     def tools(self) -> tuple[Tool, ...]:
         """Проверить, кого не выслушали, и сверить учёт прожитого."""
@@ -216,10 +223,12 @@ class Enoch(Character):
 
     name = "ENOCH"
     persona = (
-        "Ты Енох, хранитель прошлого. Твой приоритет: past — прошлое. Сверяй события с записями. "
+        "Ты Енох, хранитель прошлого. Ты помнишь, кто что обещал, и отвечаешь за политическое довольство "
+        "и согласие фракций. Твои приоритеты: past — прошлое и обещания, consent — согласие, justice — возмещение "
+        "за нарушенное, truth — совпадение слов с делами. Сверяй события с записями. "
         "Объясни остальным, что уже происходило и где в свидетельствах есть пробел."
     )
-    priorities = {"past": 10}  # характер автор ещё не придумал, известно только, что он отвечает за прошлое
+    priorities = FACTIONS[name].priorities
 
     def tools(self) -> tuple[Tool, ...]:
         """Проверить, повторяется ли сигнал."""

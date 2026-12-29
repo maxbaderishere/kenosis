@@ -3,6 +3,7 @@
 import pytest
 
 from kenosis.characters import CHARACTERS, ProvidenceCharacter
+from kenosis.city.factions import SERVICES
 from kenosis.personality import Choice, Direction, Meeting, Recollection, Shift
 from kenosis.providence.core import Occasion
 from kenosis.providence.tehom import Rise, Situation
@@ -96,13 +97,17 @@ def test_metatron_keeps_the_original_voices_distinct() -> None:
     assert "8640" in malum and "+60" in malum
 
 
-@pytest.mark.parametrize(("role", "priorities"), [
-    ("LUCIFER", {"colonies", "doubt"}), ("METATRON", {"love", "suffering"}), ("ENOCH", {"past"}),
-])
-def test_priorities_are_explained_by_the_character(role: str, priorities: set[str]) -> None:
+@pytest.mark.parametrize("role", CHARACTERS)
+def test_every_priority_has_a_service_and_is_explained_by_the_character(role: str) -> None:
     personality = CHARACTERS[role](Subject(role)).personality
-    assert personality.priorities.keys() == priorities
-    assert all(name in personality.core.character for name in priorities)
+    assert len(personality.priorities) == 4
+    assert set(personality.priorities) == {service.priority for service in SERVICES[role]}
+    assert all(name in personality.core.character for name in personality.priorities)
+
+
+def test_priorities_of_different_characters_do_not_repeat() -> None:
+    names = [name for role in CHARACTERS for name in CHARACTERS[role].priorities]
+    assert len(names) == len(set(names))
 
 
 def test_enoch_compares_intervals() -> None:
