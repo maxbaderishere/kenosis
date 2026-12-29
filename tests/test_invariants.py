@@ -25,7 +25,7 @@ def test_i1_old_grant_does_not_open_recreated_ocean(live):
         s = Shore()
         key = await s.grant()
         await s.qualia.gather_ready(key)
-        s.world.directory.close("OCEAN")
+        s.world.directory.close(s.space.ref)
         again = s.world.directory.open("OCEAN")
         assert again.ref.generation == 13
         s.world.enter(again, "G", "P")

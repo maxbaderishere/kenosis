@@ -207,10 +207,13 @@ class SubjectAdapter:
         if act.mode is Mode.SYNAPSIS:
             phenomenon = await self._realm.join(act, self.who, halt, COMMON_PRESENT_MS)
         else:
-            phenomenon = None if halt.is_set() else Phenomenon()
+            blocked = halt.is_set() or not self._realm.can_begin(act)
+            phenomenon = None if blocked else Phenomenon()
         if phenomenon is None:
-            # Остановился сам — акта точно не было. Не дождался других — утверждать нечего.
-            status = ReceiptStatus.NOT_APPLIED if halt.is_set() else ReceiptStatus.UNKNOWN
+            # Остановился сам или среды больше нет — акта точно не было. Не дождался
+            # других — утверждать нечего.
+            certain = halt.is_set() or not self._realm.can_begin(act)
+            status = ReceiptStatus.NOT_APPLIED if certain else ReceiptStatus.UNKNOWN
             return self._record(act.key, Receipt(self.who, status))
 
         percept = self.sensorium.reconstruct(sample.code)

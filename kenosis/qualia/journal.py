@@ -6,11 +6,23 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from enum import StrEnum
 
 from kenosis.qualia.incidents import Incident
 from kenosis.qualia.terms import Act, ActKey, GrantKey, Outcome, Receipt, ReceiptStatus, Terms
+from kenosis.signals import Signal
+
+
+class SessionPhase(StrEnum):
+    """Где находится сеанс. Доступ к сцене и её целостность сюда не входят."""
+
+    NEGOTIATING = "NEGOTIATING"
+    CALIBRATING = "CALIBRATING"
+    OPEN = "OPEN"
+    DRAINING = "DRAINING"  # новых актов нет, начатые останавливаются
+    CLOSED = "CLOSED"  # транспорт закрыт; судьбу контекстов решает реестр
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,8 +74,29 @@ class IncidentRaised:
     incident: Incident
 
 
+@dataclass(frozen=True, slots=True)
+class Withdrawn:
+    """Допущенный акт отменён до первой доставки: начаться он не мог ни у кого."""
+
+    act: ActKey
+
+
+@dataclass(frozen=True, slots=True)
+class SessionDraining:
+    session_id: str
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class SessionClosed:
+    """Транспорт сеанса закрыт. Повторно открыть его нельзя."""
+
+    session_id: str
+
+
 Entry = (
     Proposed | Consented | Opened | Admitted | Dispatched | Received | Ended | IncidentRaised
+    | Withdrawn | SessionDraining | SessionClosed
 )
 
 
@@ -83,8 +116,11 @@ class ActRecord:
     admitted_at: int
     dispatched: set[str] = field(default_factory=set)
     receipts: dict[str, Receipt] = field(default_factory=dict)
+    withdrawn: bool = False
 
     def status_of(self, who: str) -> ReceiptStatus:
+        if self.withdrawn:
+            return ReceiptStatus.NOT_APPLIED
         receipt = self.receipts.get(who)
         return ReceiptStatus.UNKNOWN if receipt is None else receipt.status
 
@@ -104,10 +140,11 @@ class ActRecord:
 class Journal:
     def __init__(self, entries: Iterable[Entry] = ()) -> None:
         self._entries: list[Entry] = []
-        self.on_entry: Callable[[Entry], None] | None = None
+        self.on_entry: Signal[Entry] = Signal()
         self.grants: dict[GrantKey, GrantRecord] = {}
         self.acts: dict[ActKey, ActRecord] = {}
         self.incidents: dict[str, set[Incident]] = {}
+        self.ending: dict[str, SessionPhase] = {}  # сеансы, где новых актов уже не будет
         for entry in entries:
             self.append(entry)
 
@@ -137,9 +174,18 @@ class Journal:
                 self.grants[grant].ended = reason
             case IncidentRaised(session_id, incident):
                 self.incidents.setdefault(session_id, set()).add(incident)
-        if self.on_entry is not None:
-            self.on_entry(entry)
+            case Withdrawn(key):
+                self.acts[key].withdrawn = True
+            case SessionDraining(session_id, _):
+                self.ending[session_id] = SessionPhase.DRAINING
+            case SessionClosed(session_id):
+                self.ending[session_id] = SessionPhase.CLOSED
+        self.on_entry.emit(entry)
         return index
+
+    def session(self, session_id: str) -> tuple[GrantRecord, ...]:
+        """Все договоры сеанса, включая закрытые. Сеанс привязан к одному экземпляру."""
+        return tuple(r for key, r in self.grants.items() if key.session_id == session_id)
 
     def ancestry(self, act: Act) -> tuple[Act, ...]:
         """Причинная цепочка от этого акта к корню, насколько её знает журнал."""

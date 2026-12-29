@@ -77,6 +77,12 @@ class _Occupancy:
     connected: set[str] = field(default_factory=set)
     candidates: set[str] = field(default_factory=set)
     unresolved: set[str] = field(default_factory=set)
+    lost: set[str] = field(default_factory=set)  # были подключены, когда среда разрушилась
+
+    @property
+    def candidate_count(self) -> int | None:
+        """Обнаруженные кандидаты известны. Молчание потерянных нулём не считается."""
+        return None if self.lost and not self.candidates else len(self.candidates)
 
 
 class SoulRegistry:
@@ -142,6 +148,20 @@ class SoulRegistry:
         state = self._state(ref)
         state.connected.discard(soul_id)
         state.candidates.discard(soul_id)
+        state.lost.discard(soul_id)
+        state.revision += 1
+
+    def lose_track(self, ref: SpaceRef) -> None:
+        """Среда разрушена: связи нет, судьба подключённых неизвестна, пока они не выйдут сами.
+
+        Контексты, обнаруженные независимо от подключения, остаются кандидатами.
+        """
+        state = self._state(ref)
+        if not state.connected:
+            return
+        state.lost |= state.connected
+        state.candidates -= state.connected
+        state.connected.clear()
         state.revision += 1
 
     def observe_context(self, ref: SpaceRef, context_id: str, *, responds: bool) -> None:
@@ -156,7 +176,7 @@ class SoulRegistry:
         return len(self._state(ref).connected) if self.online else None
 
     def candidates(self, ref: SpaceRef) -> int | None:
-        return len(self._state(ref).candidates) if self.online else None
+        return self._state(ref).candidate_count if self.online else None
 
     def version(self, ref: SpaceRef) -> tuple[int, int]:
         return ref.generation, self._state(ref).revision
@@ -169,10 +189,10 @@ class SoulRegistry:
             generation=ref.generation,
             revision=state.revision,
             connections=len(state.connected) if known else None,
-            candidates=len(state.candidates) if known else None,
+            candidates=state.candidate_count if known else None,
             unresolved_contexts=len(state.unresolved) if known else None,
             registry_fresh=known,
-            inventory_complete=known,
+            inventory_complete=known and not state.lost,
             pending_acts=pending_acts,
             session_open=session_open,
         )

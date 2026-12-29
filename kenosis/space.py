@@ -3,6 +3,10 @@
 Пространство знает, кто в нём находится, что произошло и кому это было видно.
 О переживаниях оно не знает ничего: для них нужен отдельный договор QUALIA.
 
+Доступ и целостность — разные вещи. Штатно закрытая сцена может остаться целой, а
+изолированная ещё не обязательно повреждена. Оба состояния хранит сам экземпляр,
+поэтому старая ссылка на него не открывает закрытую сцену.
+
 Очереди ходов здесь нет. Каждый участник живёт в собственной задаче, а событие
 попадает всем, кто вправе его видеть, в одно и то же мгновение.
 """
@@ -10,16 +14,34 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from enum import StrEnum
 
 from kenosis.ark import Ark
 from kenosis.clocks import SceneClock, WorldTime
 from kenosis.errors import (
     AlreadyPresent, DuplicateObject, NoSemanticLink, NotPresent, NullSpaceError, ObjectHidden,
-    SpaceAlreadyOpen, StaleVersion,
+    SpaceAlreadyOpen, SpaceClosed, SpaceIsolated, StaleVersion,
 )  # fmt: skip
 from kenosis.errors import SpaceError as SpaceError  # прежний путь импорта
+from kenosis.signals import Signal
+
+
+class Access(StrEnum):
+    """Можно ли действовать в экземпляре."""
+
+    OPEN = "OPEN"
+    ISOLATED = "ISOLATED"  # до проверки: читать и выходить можно, менять нельзя
+    CLOSED = "CLOSED"  # навсегда
+
+
+class Integrity(StrEnum):
+    """Что на самом деле стало со сценой. Процента прочности нет."""
+
+    INTACT = "INTACT"
+    DEGRADED = "DEGRADED"  # подтверждены несовместимые версии одного объекта
+    COLLAPSED = "COLLAPSED"  # поколение потеряно навсегда
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,11 +107,125 @@ class NullSpace:
     def __init__(self, ref: SpaceRef, time: WorldTime) -> None:
         self.ref = ref
         self.clock = SceneClock(time)
-        self.on_event: Callable[[SceneEvent], None] | None = None
-        self.on_refusal: Callable[[NullSpaceError], None] | None = None
+        self.on_event: Signal[SceneEvent] = Signal()
+        self.on_refusal: Signal[NullSpaceError] = Signal()
+        self._time = time
+        self._access = Access.OPEN
+        self._integrity = Integrity.INTACT
+        self._collapse_at: int | None = None
         self._present: dict[str, Presence] = {}
         self._objects: dict[str, SceneObject] = {}
+        self._confirmed: dict[tuple[str, int], SceneObject] = {}  # каждая версия, что была в сцене
+        self._conflicts: set[str] = set()
         self._events: list[SceneEvent] = []
+
+    # --- доступ и целостность ---
+
+    @property
+    def access(self) -> Access:
+        return Access.CLOSED if self._doomed else self._access
+
+    @property
+    def integrity(self) -> Integrity:
+        return Integrity.COLLAPSED if self._doomed else self._integrity
+
+    @property
+    def conflicts(self) -> frozenset[str]:
+        """Объекты, о которых подтверждены несовместимые сведения."""
+        return frozenset(self._conflicts)
+
+    @property
+    def _doomed(self) -> bool:
+        """Наступил ли назначенный миг раскрытия, даже если его обработчик ещё не вызван."""
+        return self._collapse_at is not None and self._time.now >= self._collapse_at
+
+    def require_open(self, *audience: str) -> None:
+        """Проверить перед любым изменением состава, объектов или ленты."""
+        self._require_not_closed(*audience)
+        if self.access is Access.ISOLATED:
+            raise self.refused(SpaceIsolated(
+                f"{self.ref} изолировано до проверки", audience=audience, about=str(self.ref)
+            ))  # fmt: skip
+
+    def _require_not_closed(self, *audience: str) -> None:
+        if self.access is Access.CLOSED:
+            raise self.refused(SpaceClosed(
+                f"{self.ref} уже закрыто", audience=audience, about=str(self.ref)
+            ))  # fmt: skip
+
+    def isolate(self) -> None:
+        """Запретить изменения до проверки. О целости сцены это ничего не говорит."""
+        self._require_not_closed()
+        self._access = Access.ISOLATED
+
+    def reopen(self) -> None:
+        """Снять изоляцию. Сцену с неразрешённым расхождением открыть нельзя."""
+        self._require_not_closed()
+        if self._integrity is not Integrity.INTACT:
+            raise SpaceError(f"{self.ref}: состояние сцены не сверено", about=str(self.ref))
+        self._access = Access.OPEN
+
+    def attest(self, claimed: SceneObject) -> bool:
+        """Принять подтверждённую извне версию объекта и сверить её со своей.
+
+        Две разные версии под одним номером означают, что единой сцены больше нет.
+        Это не ``StaleVersion``: там расходятся номера, а история одна.
+        """
+        self._require_not_closed()
+        known = self._confirmed.get((claimed.object_id, claimed.version))
+        if known is None:
+            raise self.refused(ObjectHidden(
+                f"версии {claimed.version} объекта {claimed.object_id} в сцене не было",
+                about=claimed.object_id,
+            ))  # fmt: skip
+        if known == claimed:
+            return True
+        self._conflicts.add(claimed.object_id)
+        self._integrity = Integrity.DEGRADED
+        self._access = Access.ISOLATED
+        return False
+
+    def reconcile(self, object_id: str, state: str) -> SceneObject:
+        """Записать согласованное состояние новой версией. Обе спорные больше не действуют."""
+        self._require_not_closed()
+        if object_id not in self._conflicts:
+            raise SpaceError(f"об объекте {object_id} нет расхождений", about=object_id)
+        disputed = self._objects[object_id]
+        agreed = self._store(
+            SceneObject(object_id, disputed.version + 1, state, disputed.visible_to)
+        )
+        self._conflicts.discard(object_id)
+        if not self._conflicts:
+            self._integrity = Integrity.INTACT
+        return agreed
+
+    def ordain_collapse(self, at: int) -> None:
+        """Назначить миг раскрытия. С него сцена разрушена для любой проверки.
+
+        Поэтому раскрытие опережает допуск того же такта, в каком бы порядке цикл
+        событий ни вызвал их обработчики.
+        """
+        self._require_not_closed()
+        self._collapse_at = at if self._collapse_at is None else min(at, self._collapse_at)
+
+    def shut(self, *, collapsed: bool = False) -> bool:
+        """Закрыть экземпляр навсегда. ``False``: он уже закрыт. Вызывает каталог.
+
+        Состояние меняется раньше всего остального. Состав сохраняется: участники
+        выходят сами, а их последнее присутствие видно внешней диагностике.
+        """
+        if self._access is Access.CLOSED:
+            return False
+        if collapsed or self._doomed:
+            self._integrity = Integrity.COLLAPSED
+        self._access = Access.CLOSED
+        self._collapse_at = None
+        self.clock.stop()
+        for presence in self._present.values():
+            presence.end()
+        return True
+
+    # --- сцена ---
 
     @property
     def members(self) -> frozenset[str]:
@@ -101,6 +237,7 @@ class NullSpace:
 
     def enter(self, who: str, ark: Ark | None) -> Presence:
         """Войти со своим Ковчегом. Одного имени мало: назваться может и программа."""
+        self.require_open(who)
         if ark is None:
             raise self.refused(NoSemanticLink(
                 f"{who}: семантическая связь с {self.ref} не возникла", audience=[who]
@@ -116,19 +253,21 @@ class NullSpace:
         """Длится ли именно это присутствие, а не новое под тем же именем."""
         return self._present.get(presence.who) is presence
 
-    def leave(self, who: str) -> SceneEvent:
-        """Выход ни от чьего ответа не зависит."""
+    def leave(self, who: str) -> SceneEvent | None:
+        """Выход ни от чьего ответа не зависит. Из изолированной или закрытой сцены уходят молча."""
         self._require_member(who)
         self._present.pop(who).end()
-        return self._emit("LEAVE", who, "выходит")
+        return self._emit("LEAVE", who, "выходит") if self.access is Access.OPEN else None
 
     def say(self, who: str, text: str) -> SceneEvent:
         """Общая реплика присутствующего субъекта."""
+        self.require_open(who)
         self._require_member(who)
         return self._emit("SAY", who, self._message(text))
 
     def inject(self, text: str) -> SceneEvent:
         """Добавить извне описание события, не меняя объекты и состав сцены."""
+        self.require_open()
         return self._emit("EXTERNAL", None, self._message(text))
 
     @staticmethod
@@ -138,9 +277,10 @@ class NullSpace:
         return text.strip()
 
     def put(self, object_id: str, state: str, visible_to: frozenset[str] | None = None) -> None:
+        self.require_open()
         if object_id in self._objects:
             raise self.refused(DuplicateObject(f"объект {object_id} уже есть в сцене", about=object_id))
-        self._objects[object_id] = SceneObject(object_id, 1, state, visible_to)
+        self._store(SceneObject(object_id, 1, state, visible_to))
 
     def look(self, who: str, object_id: str) -> SceneObject:
         self._require_member(who)
@@ -155,12 +295,11 @@ class NullSpace:
         self, who: str, object_id: str, expected_version: int, state: str, description: str
     ) -> SceneEvent:
         """Изменить объект, если его версия не изменилась с тех пор, как субъект его видел."""
+        self.require_open(who)
         seen = self.look(who, object_id)
         if seen.version != expected_version:
             raise self.refused(StaleVersion(seen, audience=[who]))
-        self._objects[object_id] = SceneObject(
-            object_id, seen.version + 1, state, seen.visible_to
-        )
+        self._store(SceneObject(object_id, seen.version + 1, state, seen.visible_to))
         return self._emit(object_id, who, description, seen.visible_to)
 
     def witnessed_by(self, who: str) -> tuple[SceneEvent, ...]:
@@ -168,9 +307,13 @@ class NullSpace:
 
     def refused(self, error: NullSpaceError) -> NullSpaceError:
         """Сообщить об отказе наблюдателю журнала и вернуть ошибку для ``raise``."""
-        if self.on_refusal is not None:
-            self.on_refusal(error)
+        self.on_refusal.emit(error)
         return error
+
+    def _store(self, current: SceneObject) -> SceneObject:
+        self._objects[current.object_id] = current
+        self._confirmed[current.object_id, current.version] = current
+        return current
 
     def _emit(
         self, label: str, actor: str | None, description: str, limit: frozenset[str] | None = None
@@ -179,8 +322,7 @@ class NullSpace:
         audience = self.members if limit is None else self.members & limit
         event = SceneEvent(f"{label}-{index}", index, actor, description, audience)
         self._events.append(event)
-        if self.on_event is not None:
-            self.on_event(event)
+        self.on_event.emit(event)
         for who in audience:
             self._present[who].deliver(event)
         return event
@@ -194,8 +336,10 @@ class SpaceDirectory:
     """Открывает пространства и следит за поколениями."""
 
     def __init__(self, time: WorldTime) -> None:
+        self.closed: Signal[NullSpace] = Signal()
         self._time = time
         self._open: dict[str, NullSpace] = {}
+        self._known: dict[SpaceRef, NullSpace] = {}
         self._last_generation: dict[str, int] = {}
 
     def open(self, space_id: str, first_generation: int = 1) -> NullSpace:
@@ -204,14 +348,34 @@ class SpaceDirectory:
         generation = self._last_generation.get(space_id, first_generation - 1) + 1
         self._last_generation[space_id] = generation
         space = NullSpace(SpaceRef(space_id, generation), self._time)
-        self._open[space_id] = space
+        self._open[space_id] = self._known[space.ref] = space
         return space
 
-    def close(self, space_id: str) -> None:
-        """Закрыть доступ к среде. Контексты реестра это не освобождает."""
-        self._open.pop(space_id, None)
+    def close(self, ref: SpaceRef) -> bool:
+        """Закрыть именно это поколение. Контексты реестра это не освобождает.
+
+        ``False`` означает, что оно уже закрыто или неизвестно. Запоздалый вызов
+        для старого поколения нового не касается.
+        """
+        return self._retire(ref, collapsed=False)
+
+    def collapse(self, ref: SpaceRef) -> bool:
+        """APOCALYPSIS: поколение разрушено и потеряно навсегда. Повтор ничего не меняет."""
+        return self._retire(ref, collapsed=True)
+
+    def _retire(self, ref: SpaceRef, *, collapsed: bool) -> bool:
+        space = self.find(ref)
+        if space is None or not space.shut(collapsed=collapsed):
+            return False
+        del self._open[ref.space_id]
+        self.closed.emit(space)
+        return True
 
     def find(self, ref: SpaceRef) -> NullSpace | None:
         """Вернуть среду, только если совпадает и имя, и поколение."""
         space = self._open.get(ref.space_id)
         return space if space is not None and space.ref == ref else None
+
+    def recall(self, ref: SpaceRef) -> NullSpace | None:
+        """Вернуть любой экземпляр, в том числе закрытый: для выхода и диагностики."""
+        return self._known.get(ref)

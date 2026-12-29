@@ -191,6 +191,7 @@ class Act:
     """
 
     key: ActKey
+    space: SpaceRef
     grant: GrantKey
     mode: Mode
     source: str

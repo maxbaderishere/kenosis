@@ -24,6 +24,14 @@ class Layer(StrEnum):
     ARK = "LΩ"
 
 
+class VeilEvent(StrEnum):
+    """Что произошло с Завесой. События задаёт ведущий; реплики и согласие их не порождают."""
+
+    FORCE_ATTEMPT = "FORCE_ATTEMPT"  # Завеса выдержала принудительное воздействие
+    ALETHEIA = "ALETHEIA"  # LΩ попала в среду непосредственно
+    APOCALYPSIS = "APOCALYPSIS"  # следствие раскрытия в тот же шаг: среды больше нет
+
+
 def require_representable(layer: Layer) -> None:
     """Остановить ALETHEIA до того, как она станет APOCALYPSIS."""
     if layer is Layer.ARK:

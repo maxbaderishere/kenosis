@@ -93,6 +93,13 @@ class CoordinatorClock:
         return self._time.now - self._origin
 
 
+def stamp(ms: int) -> str:
+    """Относительное время журнала: +ММ:СС.мс (референс, §13.5)."""
+    seconds, rest = divmod(ms, 1000)
+    minutes, seconds = divmod(seconds, 60)
+    return f"+{minutes:02}:{seconds:02}.{rest:03}"
+
+
 class SceneClock:
     """Часы сцены. Их пауза не влияет на срок договоров."""
 
@@ -100,6 +107,7 @@ class SceneClock:
         self._time = time
         self._elapsed = 0
         self._resumed_at: int | None = time.now
+        self._stopped = False
 
     @property
     def now(self) -> int:
@@ -112,8 +120,13 @@ class SceneClock:
         self._resumed_at = None
 
     def resume(self) -> None:
-        if self._resumed_at is None:
+        if self._resumed_at is None and not self._stopped:
             self._resumed_at = self._time.now
+
+    def stop(self) -> None:
+        """Остановить навсегда: у закрытой сцены время больше не идёт."""
+        self.pause()
+        self._stopped = True
 
 
 @dataclass(frozen=True, slots=True)

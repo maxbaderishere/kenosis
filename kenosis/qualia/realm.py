@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from kenosis.clocks import WorldTime
 from kenosis.qualia.terms import Act, ActKey
@@ -37,7 +37,8 @@ class _Gate:
 
 
 class Realm(ABC):
-    def __init__(self, time: WorldTime) -> None:
+    def __init__(self, time: WorldTime, can_begin: Callable[[Act], bool]) -> None:
+        self.can_begin = can_begin  # открыта ли ещё среда, в которой акт допущен
         self._time = time
         self._gates: dict[ActKey, _Gate] = {}
 
@@ -48,8 +49,13 @@ class Realm(ABC):
 
         ``None`` означает, что общего настоящего не случилось. Никто из
         участников тогда не переживает акт в одиночку.
+
+        Проверка среды и начало акта неделимы: между ними нет ``await``. Начатое
+        до закрытия среды уже прожито, и закрытие его не отменяет.
         """
         gate = self._gates.setdefault(act.key, _Gate())
+        if not self.can_begin(act):
+            gate.settled.set()
         if not gate.settled.is_set() and not halt.is_set():
             gate.arrived.add(who)
             if gate.arrived == act.participants:

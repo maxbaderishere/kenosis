@@ -9,10 +9,11 @@ from kenosis.clocks import CoordinatorClock, SubjectiveClock, WorldTime
 from kenosis.qualia.adapter import Link, Sensorium, SubjectAdapter
 from kenosis.qualia.coordinator import EDEN, AdmissionGuard, Coordinator, Runtime
 from kenosis.qualia.realm import Realm, SynapticRealm
-from kenosis.qualia.terms import GrantKey, Mode, QLevel, Terms
+from kenosis.qualia.terms import Act, GrantKey, Mode, QLevel, Terms
 from kenosis.registry import RegistryError, Soul, SoulRegistry
-from kenosis.space import NullSpace, Presence, SpaceDirectory
+from kenosis.space import Access, NullSpace, Presence, SpaceDirectory
 from kenosis.subject import ConsentPolicy, Subject
+from kenosis.supervisor import Supervisor
 
 
 class World:
@@ -29,7 +30,7 @@ class World:
         self.time = WorldTime()
         self.directory = SpaceDirectory(self.time)
         self.registry = SoulRegistry()
-        self.realm = realm(self.time)
+        self.realm = realm(self.time, self._can_begin)
         self._guards = tuple(guards)
         self._runtime = runtime
         self.links: dict[str, Link] = {}
@@ -41,6 +42,11 @@ class World:
             runtime=runtime,
             guards=self._guards,
         )
+        self.supervisor = Supervisor(self.time, self.directory, self.coordinator)
+
+    def _can_begin(self, act: Act) -> bool:
+        space = self.directory.find(act.space)
+        return space is not None and space.access is Access.OPEN
 
     def subject(
         self,
@@ -87,10 +93,12 @@ class World:
         return next(self._numbers)
 
     def enter(self, space: NullSpace, *who: str) -> list[Presence]:
-        """Войти в сцену вместе."""
+        """Войти в сцену вместе. В реестр попадает только тот, кого сцена приняла."""
+        views = []
         for soul_id in who:
+            views.append(space.enter(soul_id, self.links[soul_id].adapter.subject.ark))
             self.registry.connect(space.ref, soul_id)
-        return [space.enter(w, self.links[w].adapter.subject.ark) for w in who]
+        return views
 
     def terms(
         self,
@@ -146,4 +154,5 @@ class World:
         )
         for link in self.links.values():
             self.coordinator.attach(link)
+        self.supervisor.watch(self.coordinator)
         return self.coordinator

@@ -13,7 +13,7 @@ from kenosis.adapters.forms import MindForm, calibrated_channels
 from kenosis.clocks import SubjectiveClock, WorldTime
 from kenosis.errors import (
     AdapterConflict, AlreadyPresent, Denial, NoSemanticLink, NothingToShare, NotPresent,
-    OntologicalIncompatibility, QualiaDenied, SpaceClosed,
+    OntologicalIncompatibility, QualiaDenied,
 )  # fmt: skip
 from kenosis.parokhet import Layer, require_representable
 from kenosis.qualia.adapter import Code, Percept, SubjectAdapter
@@ -86,10 +86,7 @@ class NullSpaceAdapter:
             raise self.space.refused(NoSemanticLink(
                 f"{form.corpus}: семантическая связь с {self.space.ref} не возникла"
             ))  # fmt: skip
-        if self.world.directory.find(self.space.ref) is not self.space:
-            raise self.space.refused(SpaceClosed(
-                f"{self.space.ref} уже закрыто", audience=[subject.soul_id], about=str(self.space.ref)
-            ))  # fmt: skip
+        self.space.require_open(subject.soul_id)
         if subject.soul_id in self.space.members:
             raise self.space.refused(AlreadyPresent(
                 f"{subject.soul_id} уже находится в {self.space.ref}", audience=[subject.soul_id]

@@ -122,6 +122,13 @@ class SpaceClosed(SpaceError):
     code = "SPACE_CLOSED"
 
 
+class SpaceIsolated(SpaceError):
+    """Сцена изолирована до проверки. Прочитать историю и выйти по-прежнему можно."""
+
+    code = "SPACE_ISOLATED"
+    level = Level.WARN
+
+
 class OntologicalIncompatibility(NullSpaceError):
     """OIP: у этой информации нет представления в среде. Среда не должна её принять."""
 
@@ -151,6 +158,8 @@ class Denial(StrEnum):
     UNKNOWN_GRANT = "договора нет"
     RUNTIME = "сборка не поддерживает такую глубину"
     WRONG_SPACE = "договор привязан к другому экземпляру среды"
+    ISOLATED = "сцена изолирована до проверки"
+    SESSION_CLOSED = "сеанс завершается или закрыт"
     NOT_A_SUBJECT = "участник не подключён как субъект"
     STALE_REVISION = "редакция уже использована"
     CONSENT_MISMATCH = "согласие дано на другой договор"
@@ -171,7 +180,7 @@ class Denial(StrEnum):
 # Договор просто не действует или ещё не готов. Остальные причины: проверка нарушена.
 _LIMITS = frozenset({
     Denial.RUNTIME, Denial.NOT_OPEN, Denial.ENDED, Denial.CLOCK_LOST, Denial.EXPIRED,
-    Denial.LIMIT, Denial.NOT_READY,
+    Denial.LIMIT, Denial.NOT_READY, Denial.ISOLATED, Denial.SESSION_CLOSED,
 })  # fmt: skip
 
 

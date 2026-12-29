@@ -430,7 +430,7 @@ def test_refused_connect_leaves_no_trace(live):
         with pytest.raises(SpaceError):
             gate.connect(form, subject)
         assert gate.world.registry.version(gate.space.ref) == version
-        gate.world.directory.close("OCEAN")
+        gate.world.directory.close(gate.space.ref)
         with pytest.raises(SpaceError):
             gate.connect(machine(), Subject("LATE"))
         assert not gate.world.registry.is_known("LATE")

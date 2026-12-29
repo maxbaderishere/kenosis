@@ -6,7 +6,9 @@ import asyncio
 import json
 from contextlib import closing
 from dataclasses import dataclass, field
+from functools import cache
 from http.client import HTTPException, HTTPSConnection
+from importlib.resources import files
 from typing import Protocol
 from urllib.parse import urlsplit
 
@@ -30,9 +32,24 @@ _INSTRUCTIONS = (
 )
 
 
+@cache
+def null_space_rules() -> str:
+    """Правила мира для голосов: файл поставляется вместе с пакетом.
+
+    Это копия NULL-SPACE-RULES.md из корня репозитория. Вступление для разработчика
+    отброшено: голосам адресовано всё, начиная с первого раздела.
+    """
+    text = files("kenosis").joinpath("data/null-space-rules.md").read_text(encoding="utf-8")
+    return text[text.index("## "):].strip()
+
+
 @dataclass(frozen=True, slots=True)
 class ChatModel:
-    """Chat Completions по HTTPS. Например, base_url='https://api.groq.com/openai/v1'."""
+    """Chat Completions по HTTPS. Например, base_url='https://api.groq.com/openai/v1'.
+
+    Правила мира уходят в постоянной инструкции, а не в истории: окно событий их
+    не вытесняет.
+    """
 
     base_url: str
     model: str
@@ -54,7 +71,7 @@ class ChatModel:
         payload: dict[str, object] = {
             "model": self.model,
             "messages": [
-                {"role": "system", "content": _INSTRUCTIONS},
+                {"role": "system", "content": f"{_INSTRUCTIONS}\n\n{null_space_rules()}"},
                 {"role": "user", "content": json.dumps(history, ensure_ascii=False)},
             ],
             "max_completion_tokens": 2048,

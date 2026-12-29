@@ -1,11 +1,12 @@
 import asyncio
 import json
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from kenosis.llm import ChatModel, Model, ModelError
-from kenosis.observer import _remote, observe_session
+from kenosis.llm import ChatModel, Model, ModelError, null_space_rules
+from kenosis.observer import Observation, _remote, observe_session
 from kenosis.scenarios.stage import Stage
 
 
@@ -87,6 +88,46 @@ def test_api_failure_is_not_silence(status: int) -> None:
             asyncio.run(voice.respond(("Я",)))
         assert "private" not in str(error.value)
         https.return_value.close.assert_called_once()
+
+
+def test_packaged_rules_match_the_document():
+    document = (Path(__file__).parents[1] / "NULL-SPACE-RULES.md").read_text(encoding="utf-8")
+    assert document.endswith(null_space_rules() + "\n") or document.endswith(null_space_rules())
+    assert null_space_rules().startswith("## Где ты находишься")
+    assert "TODO" not in null_space_rules()
+
+
+def test_both_models_get_rules_and_only_their_own_events(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # правила читаются из пакета, а не из текущего каталога
+    models = tuple(ChatModel(f"https://{n}.example.org/v1", "voice", "private") for n in "ab")
+    requests: dict[str, list[dict[str, str]]] = {}
+
+    async def respond(self, history):
+        with patch("kenosis.llm.HTTPSConnection") as https:
+            response = https.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"choices":[{"message":{"content":"[SILENCE]"}}]}'
+            reply = self._request(history)
+            body = json.loads(https.return_value.request.call_args.args[2])
+        requests[self.base_url] = body["messages"]
+        return reply
+
+    async def play():
+        session = Observation(Stage(lambda _: None), models, interval=0, limit=2)
+        for number in range(40):  # окно в 24 события давно переполнено
+            session.space.inject(f"Волна {number}")
+        session.world.supervisor.telemetry_lost(session.space.ref)
+        await session.run(None)
+
+    with patch.object(ChatModel, "respond", respond):
+        asyncio.run(play())
+    assert len(requests) == 2
+    for (system, user), name in zip(requests.values(), ("Альфа", "Бета"), strict=True):
+        assert null_space_rules() in system["content"]
+        intro, *events = json.loads(user["content"])
+        assert intro.startswith(f"Ты {name}.")
+        assert len(events) == 24 and events[-1] == "Среда: Волна 39"
+        assert "Telemetry" not in user["content"]
 
 
 def test_no_plaintext_credentials() -> None:

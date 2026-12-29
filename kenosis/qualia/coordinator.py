@@ -28,6 +28,10 @@ from kenosis.qualia.journal import (
     Opened,
     Proposed,
     Received,
+    SessionClosed,
+    SessionDraining,
+    SessionPhase,
+    Withdrawn,
 )
 from kenosis.qualia.terms import (
     Act,
@@ -42,7 +46,8 @@ from kenosis.qualia.terms import (
     Terms,
 )
 from kenosis.registry import Review, SoulRegistry, review
-from kenosis.space import SpaceDirectory, SpaceRef
+from kenosis.signals import Signal
+from kenosis.space import Access, Integrity, NullSpace, SpaceDirectory, SpaceRef
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,9 +86,11 @@ class Coordinator:
         self._registry = registry
         self._guards = tuple(guards)
         self._patience_ms = patience_ms
-        self.on_refusal: Callable[[NullSpaceError], None] | None = None
+        self.on_refusal: Signal[NullSpaceError] = Signal()
         self._links: dict[str, Link] = {}
         self._ready: dict[GrantKey, set[str]] = {}  # теряется при перезапуске, и это верно
+        self._in_flight: dict[str, set[asyncio.Task[Receipt | None]]] = {}  # доставки по сеансам
+        directory.closed.subscribe(self._space_closed)
 
     def attach(self, link: Link) -> None:
         self._links[link.adapter.who] = link
@@ -93,6 +100,10 @@ class Coordinator:
     async def negotiate(self, terms: Terms) -> bool:
         """Предложить договор всем сразу. Первый отказ или молчание его отменяет."""
         self.propose(terms)
+        return await self._ask_consent(terms, lambda consent: self.accept(terms.key, consent))
+
+    async def _ask_consent(self, terms: Terms, take: Callable[[Consent], None]) -> bool:
+        """Спросить всех одновременно и передать каждое согласие в ``take``."""
         asked = [
             asyncio.create_task(self._links[who].adapter.consider(terms))
             for who in sorted(terms.members)
@@ -103,7 +114,7 @@ class Coordinator:
                 if consent is None:
                     self._end(terms.key, "участник", "отказ")
                     return False
-                self.accept(terms.key, consent)
+                take(consent)
         except TimeoutError:
             self._end(terms.key, "QUALIA", "молчание не даёт согласия")
             return False
@@ -115,8 +126,7 @@ class Coordinator:
     def propose(self, terms: Terms) -> None:
         if terms.level > self.runtime.max_level:
             raise self._denied(Denial.RUNTIME, terms, f"{self.runtime.name} до {self.runtime.max_level}")
-        if self._directory.find(terms.space) is None:
-            raise self._denied(Denial.WRONG_SPACE, terms, str(terms.space))
+        self._require_open_space(terms)
         if terms.clock_epoch != self.clock.epoch:
             raise self._denied(Denial.CLOCK_LOST, terms, terms.clock_epoch)
         for who in terms.members:
@@ -131,14 +141,18 @@ class Coordinator:
                 if key.revision >= terms.revision:
                     raise self._denied(Denial.STALE_REVISION, terms, str(terms.key))
                 self._end(key, "QUALIA", "новая редакция")
+        if terms.session_id in self.journal.ending:
+            raise self._denied(Denial.SESSION_CLOSED, terms, terms.session_id)
         self.journal.append(Proposed(terms))
 
     def accept(self, grant: GrantKey, consent: Consent) -> None:
         """Записать согласие, если оно дано ровно на этот договор."""
-        record = self._live_grant(grant)
-        if consent.by not in record.terms.members or consent.digest != record.terms.digest:
-            raise self._denied(Denial.CONSENT_MISMATCH, record.terms, consent.by)
+        self._check_consent(self._live_grant(grant).terms, consent)
         self.journal.append(Consented(grant, consent.by))
+
+    def _check_consent(self, terms: Terms, consent: Consent) -> None:
+        if consent.by not in terms.members or consent.digest != terms.digest:
+            raise self._denied(Denial.CONSENT_MISMATCH, terms, consent.by)
 
     # --- CALIBRATING ---
 
@@ -200,6 +214,7 @@ class Coordinator:
         shown_as = terms.shown_as(channel)
         act = Act(
             key=key,
+            space=terms.space,
             grant=grant,
             mode=terms.mode,
             source=terms.source,
@@ -235,15 +250,23 @@ class Coordinator:
             self._refused(missing)
             raise
         deadline = sample.duration_ms + self._patience_ms
+        in_flight = self._in_flight.setdefault(key.session_id, set())
 
         async def involve(who: str) -> None:
+            if key.session_id in self.journal.ending:
+                return  # сеанс закрылся раньше, чем доставка началась
             self.journal.append(Dispatched(key, who))
+            delivery = asyncio.create_task(self._links[who].deliver(record.act, sample))
+            in_flight.add(delivery)
             try:
-                async with asyncio.timeout(deadline / 1000):
-                    receipt = await self._links[who].deliver(record.act, sample)
-            except TimeoutError:
-                return  # исход у этого участника неизвестен
-            self._note_receipt(record, receipt)
+                # Закрытие транспорта отменяет доставку, и ждать её больше незачем.
+                await asyncio.wait({delivery}, timeout=deadline / 1000)
+            finally:
+                in_flight.discard(delivery)
+                arrived = delivery.done() and not delivery.cancelled()
+                delivery.cancel()
+            if arrived:  # иначе исход у этого участника неизвестен
+                self._note_receipt(record, delivery.result())
 
         await asyncio.gather(*(involve(who) for who in sorted(record.act.participants)))
         return record
@@ -288,7 +311,7 @@ class Coordinator:
 
     async def leave(self, ref: SpaceRef, who: str) -> None:
         """Выйти из сцены и всех её договоров, не дожидаясь остальных."""
-        space = self._directory.find(ref)
+        space = self._directory.recall(ref)  # выйти можно и из закрытой сцены
         if space is not None and who in space.members:
             space.leave(who)
         self._registry.disconnect(ref, who)
@@ -302,11 +325,88 @@ class Coordinator:
                 self._links[who].adapter.halt(key)  # собственный адаптер останавливается сразу
         await asyncio.gather(*(self.revoke(key, who) for key in mine))
 
+    async def drain(self, session_id: str, reason: str) -> None:
+        """Завершить один сеанс: новых актов нет, начатые останавливаются, затем закрыть транспорт.
+
+        Другие сеансы той же сцены продолжаются. Повторный вызов ничего не меняет.
+        """
+        grants = self.journal.session(session_id)
+        if not grants:
+            raise self._denied(Denial.UNKNOWN_GRANT, None, session_id)
+        if session_id in self.journal.ending:
+            return
+        self.journal.append(SessionDraining(session_id, reason))
+        self._stop_session(session_id, "сеанс завершён")  # причину знает только ведущий
+        await asyncio.gather(
+            *(self._links[w].halt(g.terms.key)
+              for g in grants for w in sorted(g.terms.members) if w in self._links)
+        )
+        if in_flight := self._in_flight.get(session_id):
+            await asyncio.wait(set(in_flight), timeout=self._patience_ms / 1000)
+        self._close_transport(session_id)
+
+    def _space_closed(self, space: NullSpace) -> None:
+        """Сцены больше нет: закрыть все её сеансы, ни у кого ничего не спрашивая."""
+        if space.integrity is Integrity.COLLAPSED:
+            self._registry.lose_track(space.ref)
+        grants = [r for r in self.journal.grants.values() if r.terms.space == space.ref]
+        for session_id in sorted({r.terms.session_id for r in grants}):
+            self._stop_session(session_id, "сцена недоступна")
+            self._close_transport(session_id)
+        for record in grants:
+            for who in record.terms.members & self._links.keys():
+                # Потерю среды адаптер замечает сам, связь с координатором для этого не нужна.
+                self._links[who].adapter.halt(record.terms.key)
+
+    def _stop_session(self, session_id: str, reason: str) -> None:
+        """Закрыть договоры сеанса и отменить акты, которых никто ещё не получил."""
+        for grant in self.journal.session(session_id):
+            self._end(grant.terms.key, "QUALIA", reason)
+        for key, record in self.journal.acts.items():
+            if key.session_id == session_id and not record.dispatched and not record.withdrawn:
+                self.journal.append(Withdrawn(key))
+
+    def _close_transport(self, session_id: str) -> None:
+        if self.journal.ending.get(session_id) is SessionPhase.CLOSED:
+            return
+        self.journal.append(SessionClosed(session_id))
+        for delivery in tuple(self._in_flight.pop(session_id, ())):
+            delivery.cancel()
+
+    async def recheck(self, ref: SpaceRef) -> None:
+        """Заново спросить согласие по открытым договорам сцены. Молчание и отказ их закрывают."""
+
+        async def confirm(record: GrantRecord) -> None:
+            terms = record.terms
+            space = self._directory.find(ref)
+            if space is None or not terms.members <= space.members:
+                self._end(terms.key, "QUALIA", "участник вышел из сцены")
+            elif not terms.valid_from <= self.clock.now < terms.valid_until:
+                self._end(terms.key, "QUALIA", "срок истёк")
+            else:
+                await self._ask_consent(terms, lambda given: self._check_consent(terms, given))
+
+        await asyncio.gather(*(
+            confirm(r) for r in tuple(self.journal.grants.values())
+            if r.terms.space == ref and r.opened and r.ended is None
+        ))  # fmt: skip
+
     def report(self, session_id: str, incident: Incident) -> None:
         """Зарегистрировать инцидент. Его первое действие вступает в силу немедленно."""
         self.journal.append(IncidentRaised(session_id, incident))
 
     # --- наблюдение ---
+
+    def phase(self, session_id: str) -> SessionPhase | None:
+        """Фаза сеанса. ``None``: действующего договора сейчас нет."""
+        if ending := self.journal.ending.get(session_id):
+            return ending
+        live = [r for r in self.journal.session(session_id) if r.ended is None]
+        if any(r.opened for r in live):
+            return SessionPhase.OPEN
+        if any(r.consents == r.terms.members for r in live):
+            return SessionPhase.CALIBRATING
+        return SessionPhase.NEGOTIATING if live else None
 
     def session_open(self, ref: SpaceRef) -> bool:
         return any(
@@ -350,8 +450,7 @@ class Coordinator:
     # --- внутреннее ---
 
     def _refused(self, error: NullSpaceError) -> NullSpaceError:
-        if self.on_refusal is not None:
-            self.on_refusal(error)
+        self.on_refusal.emit(error)
         return error
 
     def _denied(self, reason: Denial, terms: Terms | None, detail: str = "") -> QualiaDenied:
@@ -373,9 +472,21 @@ class Coordinator:
             raise self._denied(Denial.ENDED, record.terms, record.ended)
         return record
 
+    def _require_open_space(self, terms: Terms) -> NullSpace:
+        """Найти экземпляр договора и убедиться, что в нём ещё можно начинать акты."""
+        space = self._directory.find(terms.space)
+        if space is None or space.access is Access.CLOSED:
+            raise self._denied(Denial.WRONG_SPACE, terms, str(terms.space))
+        if space.access is Access.ISOLATED:
+            raise self._denied(Denial.ISOLATED, terms, str(terms.space))
+        return space
+
     def _check_in_force(self, record: GrantRecord) -> None:
         """Условия, без которых нельзя ни допускать акт, ни начинать допущенный."""
         terms = record.terms
+        self._require_open_space(terms)
+        if terms.session_id in self.journal.ending:
+            raise self._denied(Denial.SESSION_CLOSED, terms, terms.session_id)
         if record.ended is not None:
             raise self._denied(Denial.ENDED, terms, record.ended)
         if terms.clock_epoch != self.clock.epoch:
@@ -391,8 +502,8 @@ class Coordinator:
         self._check_in_force(record)
         if not record.opened:
             raise self._denied(Denial.NOT_OPEN, terms)
-        space = self._directory.find(terms.space)
-        if space is None or not terms.members <= space.members:
+        space = self._require_open_space(terms)
+        if not terms.members <= space.members:
             raise self._denied(Denial.WRONG_SPACE, terms, str(terms.space))
         if strangers := space.members - terms.scene_members:
             raise self._denied(Denial.UNDECLARED_WITNESS, terms, ", ".join(sorted(strangers)))

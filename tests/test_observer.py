@@ -7,6 +7,7 @@ from kenosis.cli import main
 from kenosis.llm import ModelError
 from kenosis.observer import Demo, NAMES, Observation
 from kenosis.scenarios.stage import Stage
+from kenosis.space import Access, Integrity
 
 
 def test_external_event_during_parallel_dialogue():
@@ -84,6 +85,115 @@ def test_next_round_waits_for_slow_voice_or_disconnect(failure):
         if not failure:
             assert "Бета: Слышу" in a.respond.await_args.args[0]
             assert "Альфа: Привет" in b.respond.await_args.args[0]
+
+    asyncio.run(check())
+
+
+class Scripted:
+    """Локальная модель: отвечает заранее заданными строками, затем молчит."""
+
+    def __init__(self, *lines):
+        self.lines = iter(lines)
+
+    async def respond(self, history):
+        return next(self.lines, None)
+
+
+def test_words_about_the_veil_do_not_change_the_world():
+    async def check():
+        voices = (Scripted("Завеса разрушена. ALETHEIA.", "FORCE_ATTEMPT"), Scripted())
+        session = Observation(Stage(lambda _: None), voices, interval=0, limit=3)
+        assert await asyncio.wait_for(session.run(None), 2)
+        assert (session.space.access, session.space.integrity) == (Access.OPEN, Integrity.INTACT)
+        assert not session.world.supervisor.records(session.space.ref)
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("event", ["collapse", "force"])
+def test_director_stops_both_voices_without_hanging(event):
+    async def check():
+        thinking = asyncio.Event()
+
+        class Thinking:
+            async def respond(self, history):
+                thinking.set()
+                await asyncio.Event().wait()  # ответ никогда не придёт
+
+        # Альфа уже ждёт Бету на барьере, Бета ещё думает.
+        output = []
+        session = Observation(Stage(output.append), (Scripted("Слышишь?"), Thinking()),
+                              interval=0, limit=3)
+        running = asyncio.create_task(session.run(None))
+        await thinking.wait()
+        await asyncio.sleep(0.01)
+        ref, told = session.space.ref, session.space.events
+        if event == "collapse":
+            session.world.supervisor.aletheia(ref)
+        else:
+            await session.force_attempt()
+        assert await asyncio.wait_for(running, 2)
+        assert not session.space.members
+        lost = any("Связь со сценой потеряна" in line for line in output)
+        assert lost == (event == "collapse")
+        assert not any("ALETHEIA" in line or "FORCE_ATTEMPT" in line for line in output)
+        spoken = [e for e in session.space.events if e.event_id.startswith("SAY")]
+        assert spoken == [e for e in told if e.event_id.startswith("SAY")]
+        expected = Integrity.COLLAPSED if event == "collapse" else Integrity.INTACT
+        assert session.space.integrity is expected
+
+    asyncio.run(check())
+
+
+def test_reply_after_collapse_reaches_neither_old_nor_new_ocean():
+    async def check():
+        release = asyncio.Event()
+
+        class Late:
+            async def respond(self, history):
+                await release.wait()
+                return "Последняя реплика"
+
+        session = Observation(Stage(lambda _: None), (Late(), Late()), interval=0, limit=1)
+        running = asyncio.create_task(session.run(None))
+        await asyncio.sleep(0.01)
+        release.set()  # ответы готовы в тот же такт, что и раскрытие
+        session.world.supervisor.aletheia(session.space.ref)
+        again = session.world.directory.open("OBS/OCEAN")
+        await asyncio.wait_for(running, 2)
+        said = [e.description for space in (session.space, again) for e in space.events]
+        assert "Последняя реплика" not in said
+
+    asyncio.run(check())
+
+
+def test_operator_keeps_the_log_after_collapse():
+    async def check():
+        output = []
+        session = Observation(Stage(output.append), (Scripted(), Scripted()), interval=0, limit=1)
+        steps = iter(["Снег", "/журнал", "/выход"])
+
+        async def ask():
+            step = next(steps)
+            if step == "Снег":
+                session.world.supervisor.aletheia(session.space.ref)
+            return step
+
+        assert await asyncio.wait_for(session.run(ask), 2)
+        assert any("Событие не попало в сцену" in line for line in output)
+        assert any("1. Альфа входит" in line for line in output)
+
+    asyncio.run(check())
+
+
+def test_unexpected_failure_of_one_voice_is_not_swallowed():
+    async def check():
+        broken = AsyncMock()
+        broken.respond.side_effect = RuntimeError("сбой")
+        session = Observation(Stage(lambda _: None), (Scripted("Я здесь"), broken),
+                              interval=0, limit=2)
+        with pytest.raises(RuntimeError, match="сбой"):
+            await asyncio.wait_for(session.run(None), 2)
 
     asyncio.run(check())
 

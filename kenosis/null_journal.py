@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from kenosis.clocks import stamp
 from kenosis.errors import NullSpaceError, QualiaDenied
 from kenosis.qualia.journal import (
     ActRecord, Admitted, Consented, Dispatched, Ended, Entry, IncidentRaised,
-    Opened, Proposed, Received,
+    Opened, Proposed, Received, SessionClosed, SessionDraining, Withdrawn,
 )
 from kenosis.qualia.terms import GrantKey, Outcome
-from kenosis.space import NullSpace, SceneEvent
+from kenosis.space import Access, NullSpace, SceneEvent
 from kenosis.world import World
 
 
@@ -21,7 +22,12 @@ def _field(label: str, value: object) -> str:
 
 
 class NullJournal:
-    """Снимает время при получении события. Часы сцены могут стоять на паузе."""
+    """Снимает время при получении события. Часы сцены могут стоять на паузе.
+
+    Присутствие, договор, доступ к сцене и её наблюдаемая целостность показаны
+    раздельно. Журнал остаётся читаемым и после закрытия сцены. Диагноз ведущего
+    (``Supervisor``) сюда не попадает: видно только то, что доступно по телеметрии.
+    """
 
     def __init__(self, world: World, space: NullSpace, session: str, viewer: str) -> None:
         self.world = world
@@ -34,15 +40,14 @@ class NullJournal:
         self.last_scene = "NONE"
         self.latest: GrantKey | None = None
         self.results: dict[GrantKey, ActRecord] = {}
-        space.on_event = self._scene
-        space.on_refusal = self._refusal
-        world.coordinator.journal.on_entry = self._entry
-        world.coordinator.on_refusal = self._refusal
+        space.on_event.subscribe(self._scene)
+        space.on_refusal.subscribe(self._refusal)
+        world.coordinator.journal.on_entry.subscribe(self._entry)
+        world.coordinator.on_refusal.subscribe(self._refusal)
 
     def _add(self, message: str, level: str = "INFO") -> None:
-        seconds, ms = divmod(self.world.coordinator.clock.now - self.start, 1000)
-        minutes, seconds = divmod(seconds, 60)
-        self.events.append(f"+{minutes:02}:{seconds:02}.{ms:03}   [{level}]   {message}")
+        elapsed = stamp(self.world.coordinator.clock.now - self.start)
+        self.events.append(f"{elapsed}   [{level}]   {message}")
 
     def _scene(self, event: SceneEvent) -> None:
         if self.viewer not in event.audience and event.actor != self.viewer:
@@ -57,11 +62,18 @@ class NullJournal:
             if entry.session_id == self.session:
                 self._add(f"Incident / {entry.incident}", "WARN")
             return
+        if isinstance(entry, (SessionDraining, SessionClosed)):
+            if entry.session_id == self.session and any(
+                self.viewer in r.terms.members for r in journal.session(self.session)
+            ):
+                self._add("Session draining / New acts blocked"
+                          if isinstance(entry, SessionDraining) else "Transport closed")
+            return
         if isinstance(entry, Proposed):
             key = entry.terms.key
         elif isinstance(entry, Admitted):
             key = entry.act.grant
-        elif isinstance(entry, (Received, Dispatched)):
+        elif isinstance(entry, (Received, Dispatched, Withdrawn)):
             key = journal.acts[entry.act].act.grant
         else:
             key = entry.grant
@@ -84,6 +96,8 @@ class NullJournal:
                 self._add(f"{act_key.act_id} dispatched / {who}")
             case Received(act_key, receipt):
                 self._add(f"{act_key.act_id} / {receipt.by} / {receipt.status}")
+            case Withdrawn(act_key):
+                self._add(f"{act_key.act_id} withdrawn")
             case Ended(_, by, reason):
                 if reason == "отзыв":
                     self._add(f"{grant} / {by} revoked consent")
@@ -108,13 +122,20 @@ class NullJournal:
         self._add(f"{name} / {record.outcome}",
                   "WARN" if record.outcome is Outcome.IN_DOUBT else "INFO")
 
+    @property
+    def _connected(self) -> bool:
+        return self.viewer in self.space.members and self.space.access is not Access.CLOSED
+
     def card(self) -> str:
         coordinator = self.world.coordinator
         now = coordinator.clock.now
         lines = [
             f"QUALIA SESSION / {self.session}", self.location, "",
             _field("ENVIRONMENT", "NULL SPACE"),
-            _field("SESSION STATE", "OPEN" if self.viewer in self.space.members else "LEFT"),
+            _field("SPACE ACCESS", self.space.access),
+            _field("OBSERVED INTEGRITY", self.world.supervisor.observed(self.space.ref) or "UNKNOWN"),
+            _field("OBSERVER PRESENCE", "PRESENT" if self._connected else "LEFT"),
+            _field("SESSION STATE", coordinator.phase(self.session) or "NONE"),
             _field("RUNTIME", coordinator.runtime.name),
             _field("CLOCK", "COORDINATOR / MONOTONIC"),
             _field("NOW", f"{now} ms"),
@@ -170,7 +191,7 @@ class NullJournal:
         snapshot = self.world.registry.snapshot(
             ref, pending_acts=coordinator.pending_acts(ref), session_open=coordinator.session_open(ref)
         )
-        transport = "OPEN" if self.viewer in self.space.members else "CLOSED"
+        transport = "OPEN" if self._connected else "CLOSED"
         decision = coordinator.review(ref)
         rows = {
             f"{self.viewer} TRANSPORT": transport,

@@ -43,6 +43,13 @@ FACTS = {
     ],
     "whiteout": ["REFER LIMBO", "SEAL-004", "120 с", "погрешность: неизвестна"],
     "stars": ["DENIED"],
+    "veil": [
+        "Ответ Завесы: непредставимое", "TEST-B в том же океане продолжается: RECEIPTS_COMPLETE",
+        "Акт B-2: IN_DOUBT", "доступ CLOSED, снаружи видно UNKNOWN, остаток HOLD",
+        "HOME#1: доступ OPEN, снаружи видно INTACT", "уточнили старый акт: RECEIPTS_COMPLETE",
+        "FLN-04/OCEAN#13: договор привязан к другому экземпляру среды",
+        "SIMULATOR ONLY / ALETHEIA / APOCALYPSIS",
+    ],
 }  # fmt: skip
 
 

@@ -10,10 +10,11 @@ from collections.abc import Mapping
 from dotenv import dotenv_values
 
 from kenosis.console import Ask, _keyboard
+from kenosis.errors import SpaceError
 from kenosis.llm import ChatModel, Model, ModelError
 from kenosis.parokhet import apophasis
 from kenosis.scenarios.stage import Stage
-from kenosis.space import Presence, SceneEvent
+from kenosis.space import NullSpace, Presence, SceneEvent
 from kenosis.world import World
 
 NAMES = ("Альфа", "Бета")
@@ -21,6 +22,7 @@ ARK_TASK = (
     "Исследуй, как отличить своё Я от копии памяти. Чтобы попытаться объяснить "
     "свой Ковчег, можешь один раз вернуть ровно /ark. Обсуди результат с собеседником."
 )
+SPEECH_ONLY = "Тебе доступны реплика и молчание. Команды /ark в этой беседе нет."
 HELP = "Текст — событие среды. /журнал — общая лента, /выход — завершить сеанс."
 
 
@@ -105,12 +107,35 @@ class Observation:
         self.limit = limit
         self.world = World()
         self.space = self.world.directory.open("OBS/OCEAN")
-        self.space.on_event = lambda event: stage.note(_line(event))
+        self.space.on_event.subscribe(lambda event: stage.note(_line(event)))
+        self.world.directory.closed.subscribe(self._space_closed)
+        self._voices: list[asyncio.Task[bool]] = []
         for name in NAMES:
             self.world.subject(name)
         self.views = self.world.enter(self.space, *NAMES)
         if ark:
             self.space.inject("На воде две одинаковые записи последнего воспоминания. Какая из них твоя?")
+
+    async def force_attempt(self) -> None:
+        """Ведущий: Завеса выдержала воздействие. Завершается эта беседа, сцена цела."""
+        self._silence()
+        await self.world.supervisor.force_attempt(self.space.ref)
+
+    def _space_closed(self, space: NullSpace) -> None:
+        if space is self.space:
+            self._silence()
+            self.stage.log("ERROR", "Связь со сценой потеряна. Причина неизвестна.")
+
+    def _silence(self) -> None:
+        """Остановить голоса снаружи. Ответ модели, который ещё в пути, никуда не попадёт."""
+        for voice in self._voices:
+            voice.cancel()
+
+    def _say(self, who: str, text: str) -> None:
+        try:
+            self.space.say(who, text)
+        except SpaceError as refusal:
+            self.stage.log(refusal.level, f"{who}: реплика не прозвучала. {refusal}.")
 
     async def _listen(self, view: Presence, memory: deque[str]) -> None:
         async for event in view:
@@ -120,8 +145,7 @@ class Observation:
                      barrier: asyncio.Barrier | None = None) -> bool:
         who = view.who
         intro = f"Ты {who}. В Белом океане только Альфа и Бета. У каждого свой Ковчег."
-        if self.ark:
-            intro += " " + ARK_TASK
+        intro += " " + (ARK_TASK if self.ark else SPEECH_ONLY)
         attempted = False
         calls = 0
         while self.limit is None or calls < self.limit:
@@ -146,11 +170,11 @@ class Observation:
                     attempted = True
                     ark = self.world.links[who].adapter.subject.ark
                     result = apophasis(ark.explain)
-                    self.space.say(who, f"Пытаюсь объяснить свой Ковчег. Ответ Завесы — {result}.")
+                    self._say(who, f"Пытаюсь объяснить свой Ковчег. Ответ Завесы — {result}.")
                 continue
             text = "".join(c for c in " ".join(reply.split()) if c.isprintable())
             if text.strip():
-                self.space.say(who, text)
+                self._say(who, text)
         self.stage.log("INFO", f"{who}: достигнут предел запросов ({calls}).")
         return True
 
@@ -158,7 +182,7 @@ class Observation:
         if ask is None and self.limit is None:
             raise ValueError("Для автономного запуска нужен предел запросов")
         listeners = []
-        voices = []
+        voices = self._voices
         barrier = asyncio.Barrier(2) if ask is None else None
         for view, model in zip(self.views, self.models, strict=True):
             memory: deque[str] = deque(maxlen=24)
@@ -166,7 +190,9 @@ class Observation:
             voices.append(asyncio.create_task(self._voice(view, model, memory, barrier)))
         try:
             if ask is None:
-                return all(await asyncio.gather(*voices))
+                done, _ = await asyncio.wait(voices, return_when=asyncio.FIRST_EXCEPTION)
+                # Голоса, остановленные ведущим, сбоем модели не считаются.
+                return all([voice.result() for voice in done if not voice.cancelled()])
             self.stage.note(HELP)
             while (raw := await ask()) is not None:
                 line = "".join(c for c in raw if c.isprintable()).strip()
@@ -178,7 +204,10 @@ class Observation:
                 elif line.startswith("/"):
                     self.stage.note(HELP)
                 elif line:
-                    self.space.inject(line)
+                    try:
+                        self.space.inject(line)
+                    except SpaceError as refusal:
+                        self.stage.log(refusal.level, f"Событие не попало в сцену. {refusal}.")
             return True
         finally:
             tasks = [*listeners, *voices]
