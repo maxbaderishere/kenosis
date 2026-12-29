@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
-from kenosis.city.factions import CITY, FACTIONS, SERVICES
+from kenosis.city.factions import CITY, FACTIONS, SERVICES, When
 from kenosis.city.model import CityView, Order, Pledge, Promise, TerritoryView
 from kenosis.city.services import RULES, Service
 from kenosis.llm import CallError
@@ -260,10 +260,9 @@ class ModelMind:
             chosen.append(Order(territory.strip(), other))
             return ""
 
-        services = "; ".join(f"{s.priority} — {s.title}" for s in SERVICES[self._who])
         tools = (
             Tool("act", "Направить сегодня свою мощность на одну территорию. Между твоими сервисами её "
-                 f"разделят приоритеты: {services}.",
+                 f"разделят приоритеты. {_where_services_work(self._who)}",
                  {"territory": "Название территории",
                   "helps": f"Кому из {', '.join(factions) or 'фракций'} там помочь частью мощности, или {NOTHING}"},
                  act),
@@ -292,7 +291,8 @@ class ModelMind:
                 raise ValueError(f"Рядом только {', '.join(view.present)}")
             return keep(Said(text, Promise(self._who, to.strip().upper(), kinds[pledge.strip()], place)))
 
-        tools = [Tool("speak", "Сказать всем одну реплику.", {"text": "Реплика"}, lambda text: keep(Said(text)))]
+        tools = [Tool("speak", "Сказать всем одну реплику. Обещанием она не считается.",
+                      {"text": "Одна или две короткие фразы"}, lambda text: keep(Said(text)))]
         if view.city is None:
             services = "; ".join(f"{s.priority} — {s.title}" for s in SERVICES[self._who])
             tools.insert(0, Tool("reach", f"Обратиться к одному из участников. Твои сервисы: {services}.",
@@ -301,8 +301,9 @@ class ModelMind:
                                  lambda to, service, text: keep(Said(text, reach=Reach(to.strip().upper(),
                                                                                        service.strip())))))
         elif view.may_promise:
-            tools.insert(0, Tool("promise", "Дать одно обещание на завтра. Мир проверит его по твоей заявке.",
-                                 {"text": "Что ты скажешь вслух",
+            tools.insert(0, Tool("promise", "Дать одно обещание на завтра. Только так оно и даётся: слова в speak мир "
+                                 "не проверяет, а это обещание сверит с твоей заявкой.",
+                                 {"text": "Одна или две короткие фразы вслух",
                                   "to": f"Кому: {', '.join(n for n in view.present if n in CITY and n != self._who)}",
                                   "pledge": "помочь — помочь ему на территории, заняться — самому заняться "
                                             "территорией, воздержаться — не осваивать новое",
@@ -340,6 +341,16 @@ class ModelMind:
                 history.append(f"Ошибка: {exc}")
 
 
+def _where_services_work(who: str) -> str:
+    """Где сервисы персонажа вообще действуют. Иначе он узнал бы об этом, только потеряв мощность."""
+    places = {When.SETTLED: "на освоенных территориях", When.WILD: "на неосвоенных",
+              When.HELPING: "когда ты помогаешь другой фракции", When.KEPT: "в дни, когда обещание сдержано",
+              When.BROKEN: "в дни, когда обещание нарушено"}
+    parts = [f"{where}: {', '.join(f'{s.priority} — {s.title}' for s in SERVICES[who] if s.when is when)}"
+             for when, where in places.items() if any(s.when is when for s in SERVICES[who])]
+    return f"Они работают {'; '.join(parts)}. Где твоим сервисам делать нечего, мощность пропадёт."
+
+
 def city_lines(view: CityView) -> tuple[str, ...]:
     """Город словами. Это данные для модели, а не инструкция."""
     lines = [f"День {view.day}. Твоя доля мощности {view.power:.0f}. Согласие фракций {view.accord:.0f} из 100."]
@@ -355,5 +366,7 @@ def city_lines(view: CityView) -> tuple[str, ...]:
         last = view.past[-1]
         lines.append("KPI вчера: " + ", ".join(f"{who} {value:g}" for who, value in last.kpi.items()) + ".")
     lines += [f"Доверие {a} к {b}: {value:.0f}." for (a, b), value in view.trust.items() if view.who in (a, b)]
+    if view.wasted >= 1:
+        lines.append(f"Вчера без дела пропало {view.wasted:.0f} твоей мощности.")
     lines += [f"На сегодня обещано. {promise}." for promise in view.promises]
     return tuple(lines)

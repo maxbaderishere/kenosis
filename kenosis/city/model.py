@@ -200,6 +200,7 @@ class CityView:
     accord: float
     trust: Mapping[tuple[str, str], float]
     promises: tuple[Promise, ...]  # на сегодня, всех фракций
+    wasted: float  # сколько собственной мощности вчера пропало без дела
     past: tuple[PastDay, ...]
 
 

@@ -117,6 +117,7 @@ def view(history: History, who: str, weights: Weights, promises: tuple[Promise, 
                             t.progress, t.survey, t.hazard if t.survey >= KNOWN else None)
               for t in state.territories),
         state.accord, dict(state.trust), promises,
+        history.reports[-1].idle[who] if history.reports else 0.0,
         tuple(PastDay(r.day, r.turn.orders, r.needs, r.kept, r.broken, r.kpi) for r in history.reports),
     )  # fmt: skip
 

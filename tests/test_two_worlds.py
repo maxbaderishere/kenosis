@@ -269,6 +269,23 @@ def test_model_promises_and_metatron_reaches_by_tools():
     assert not any("KPI" in line for _, history, _ in his.requests for line in history)
 
 
+def test_model_learns_where_its_services_work_and_what_was_wasted():
+    brain = Brain({"act": [{"territory": "Плато", "helps": "-"}, None, None, None], "settle": [SETTLE] * 2})
+    seen = []
+
+    class Reader(Brain):
+        async def choose(self, persona, history, tools):
+            seen.extend(t["function"]["description"] for t in tools)
+            return await brain.choose(persona, history, tools)
+
+    worlds = lived(days=2, minds={**scripted(), "PROVIDENCE": ModelMind("PROVIDENCE", Reader({}))})
+    assert worlds.history.reports[0].idle["PROVIDENCE"] > 0  # Плато ещё не освоено
+    assert any("на освоенных территориях: medical" in text and "мощность пропадёт" in text for text in seen)
+    assert any("Обещанием она не считается" in text for text in seen)
+    second_morning = next(h for _, h, names in brain.requests[1:] if "act" in names)
+    assert any("Вчера без дела пропало" in line for line in second_morning)
+
+
 # --- запуск ---
 
 
