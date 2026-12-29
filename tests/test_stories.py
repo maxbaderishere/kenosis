@@ -5,8 +5,8 @@ import asyncio
 import pytest
 
 from kenosis.clocks import run_virtual
-from kenosis.console import converse
-from kenosis.scenarios import SCENARIOS
+from fixtures.console import converse
+from fixtures.scenarios import SCENARIOS
 from kenosis.stage import Stage
 
 FACTS = {
@@ -47,6 +47,7 @@ FACTS = {
     "veil": [
         "Ответ Завесы: непредставимое", "TEST-B в том же океане продолжается: RECEIPTS_COMPLETE",
         "Акт B-2: IN_DOUBT", "доступ CLOSED, снаружи видно UNKNOWN, остаток HOLD",
+        "Ковчега Люцифера с FLN-04/OCEAN#12: нет", "Ковчега Люцифера с FLN-04/OCEAN#13: держится",
         "HOME#1: доступ OPEN, снаружи видно INTACT", "уточнили старый акт: RECEIPTS_COMPLETE",
         "FLN-04/OCEAN#13: договор привязан к другому экземпляру среды",
         "SIMULATOR ONLY / ALETHEIA / APOCALYPSIS",

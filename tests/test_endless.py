@@ -124,7 +124,7 @@ def test_endless_uses_sonnet_for_everyone(tmp_path, monkeypatch):
 def test_endless_cli_explains_refusal(options, environment, reason, tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     with patch.dict("os.environ", environment, clear=True), pytest.raises(SystemExit) as error:
-        main(["observe", "--endless", *options])
+        main(["observe", "Альфа", "Бета", "--endless", *options])
     assert error.value.code == 2 and reason in capsys.readouterr().err
 
 

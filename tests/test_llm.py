@@ -30,7 +30,7 @@ def test_sonnet_requires_live_and_uses_only_router(tmp_path, monkeypatch, capsys
     monkeypatch.chdir(tmp_path)
     stage = Stage(lambda _: None)
     with pytest.raises(SystemExit) as error:
-        main(["observe", "--sonnet"])
+        main(["observe", "Альфа", "Бета", "--sonnet"])
     assert error.value.code == 2 and "нужен --live" in capsys.readouterr().err
     with patch.dict("os.environ", {"OPEN_ROUTER_API": "test"}, clear=True), \
             patch("kenosis.observe.launch.Observation", autospec=True) as session:

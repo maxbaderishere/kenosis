@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 from kenosis.clocks import run_virtual
-from kenosis.console import converse
+from fixtures.console import converse
 from kenosis.stage import Stage
 
 

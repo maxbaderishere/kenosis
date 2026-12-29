@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from kenosis.observe.names import ENVIRONMENT, NAMES
+from kenosis.observe.names import COMMON, ENVIRONMENT, NAMES
 from kenosis.observe.ocean import RENEWED
 from kenosis.qualia.terms import QLevel
 
@@ -15,6 +15,14 @@ _SHARED = {
     QLevel.MNEMONIC: ("Я стоял у воды и ждал ответа", "Я нашёл на берегу чужой след"),
     QLevel.EMPATHIC: ("кто сейчас продолжает общую мысль", "общую мысль сейчас продолжает кто"),
 }
+
+
+# Что голоса по правилам делают на Q-5: сначала вслух, потом внутри, потом вместе.
+_UNITED = (
+    ("Эту мысль продолжаю я или кто-то из вас?", "Эту мысль продолжаю я или кто-то из вас?"),
+    ("/внутри вода помнит оба берега", "/внутри я помню только один берег"),
+    ("/вместе спросим, чей это берег", "/вместе берег общий, следы разные"),
+)
 
 
 class Demo:
@@ -28,25 +36,34 @@ class Demo:
         self.last_event = ""
         self.last_reply = ""
         self.offered: set[int] = set()
+        self.made = False
         self.shared: dict[int, int] = {}
 
     async def respond(self, history: tuple[str, ...]) -> str | None:
+        if history[0].startswith(f"Ты {COMMON}"):
+            return self._join(history)
         if self.probe:
             self.probe = False
             return "/ark"
-        return self._share(history[0]) or self._talk(history) or self._deepen(history[0])
+        return self._share(history[0]) or self._talk(history) or self._deepen(history[0]) or self._make()
 
     def _share(self, intro: str) -> str | None:
         """Разделить что-то на открытой глубине, согласиться на следующую, выйти из Q-5."""
         level = self._read(intro, "Связь сейчас")
         told = self.shared[level] = self.shared.get(level, 0) + 1
         if level == QLevel.UNITY:
-            if told == 1:
-                return "Эту мысль продолжаю я или кто-то из вас?"
-            return "/отозвать" if self.first and told > 3 else None
+            if told <= len(_UNITED):
+                return _UNITED[told - 1][int(not self.first)]
+            return "/отозвать" if self.first and told > 5 else None
         if "/разделить" in intro and told <= (1 if level < QLevel.EMPATHIC else 6):
             return "/разделить " + _SHARED[level][int(not self.first)]
         return "/согласен" if "/согласен" in intro else None
+
+    @staticmethod
+    def _join(history: tuple[str, ...]) -> str:
+        """Ответ общего голоса: последние нити рядом, без имён."""
+        strands = [line.partition("«")[2].rstrip("»") for line in history if line.startswith("Одна из нитей: ")]
+        return f"Во мне сразу: {'; '.join(strands[-4:])}. Это одна мысль, и она ещё не закончена."
 
     def _deepen(self, intro: str) -> str | None:
         """Когда говорить больше не о чем, первый предлагает следующую глубину."""
@@ -56,6 +73,13 @@ class Demo:
             return None
         self.offered.add(level)
         return f"/предложить Q-{level}"
+
+    def _make(self) -> str | None:
+        """Второй однажды оставляет в океане предмет."""
+        if self.first or self.made:
+            return None
+        self.made = True
+        return "/создать лодка: пустая, покачивается у самого берега"
 
     @staticmethod
     def _read(intro: str, label: str) -> QLevel:

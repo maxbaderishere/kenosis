@@ -15,14 +15,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
-from kenosis.ark import Ark
+from kenosis.ark import Ark, SemanticLink
 from kenosis.clocks import SceneClock, WorldTime
 from kenosis.errors import (
-    AlreadyPresent, DuplicateObject, NoSemanticLink, NotPresent, NullSpaceError, ObjectHidden,
-    SpaceAlreadyOpen, SpaceClosed, SpaceIsolated, StaleVersion,
+    AlreadyPresent, DuplicateObject, ForeignObject, NoSemanticLink, NotPresent, NullSpaceError,
+    ObjectHidden, SpaceAlreadyOpen, SpaceClosed, SpaceIsolated, StaleVersion,
 )  # fmt: skip
 from kenosis.errors import SpaceError as SpaceError  # прежний путь импорта
 from kenosis.signals import Signal
@@ -61,6 +61,8 @@ class SceneObject:
     version: int
     state: str
     visible_to: frozenset[str] | None = None  # None: видят все присутствующие
+    # Кто материализовал. None: предмет принадлежит среде. В сверке версий не участвует.
+    maker: str | None = field(default=None, compare=False)
 
     def seen_by(self, who: str) -> bool:
         return self.visible_to is None or who in self.visible_to
@@ -72,23 +74,42 @@ class SceneEvent:
 
     event_id: str
     index: int
-    actor: str | None  # У внешнего события нет автора среди субъектов сцены.
+    actor: str | None  # None: внешнее событие или общая реплика, см. ``common``
     description: str
     audience: frozenset[str]
 
+    @property
+    def common(self) -> bool:
+        """Общая реплика: сказана от имени нескольких, и одного автора у неё нет."""
+        return self.event_id.startswith("ONE-")
+
 
 class Presence:
-    """Присутствие одного субъекта в одной сцене: его собственный поток событий."""
+    """Присутствие одного субъекта в одной сцене: его собственный поток событий.
 
-    def __init__(self, who: str, ref: SpaceRef) -> None:
+    Держится на связи, которую открыл Ковчег, и заканчивается вместе с ней.
+    """
+
+    def __init__(self, who: str, ref: SpaceRef, link: SemanticLink) -> None:
         self.who = who
         self.ref = ref
+        self._link = link
         self._inbox: asyncio.Queue[SceneEvent | None] = asyncio.Queue()
 
     def deliver(self, event: SceneEvent) -> None:
         self._inbox.put_nowait(event)
 
+    def own(self, event: SceneEvent) -> None:
+        """Связать событие с тем, кто его совершил."""
+        self._link.own((self.ref, event.event_id))
+
+    def mine(self, event: SceneEvent) -> bool:
+        """Узнаёт ли Ковчег этого субъекта событие своим. Имя автора для этого не нужно."""
+        return self._link.was_me((self.ref, event.event_id))
+
     def end(self) -> None:
+        """Оборвать связь и завершить поток. Ковчег остаётся у субъекта."""
+        self._link.sever()
         self._inbox.put_nowait(None)
 
     async def __aiter__(self) -> AsyncIterator[SceneEvent]:
@@ -190,10 +211,10 @@ class NullSpace:
         self._require_not_closed()
         if object_id not in self._conflicts:
             raise SpaceError(f"об объекте {object_id} нет расхождений", about=object_id)
-        disputed = self._objects[object_id]
-        agreed = self._store(
-            SceneObject(object_id, disputed.version + 1, state, disputed.visible_to)
-        )
+        # Предмет могли развоплотить: тогда согласие о его состоянии возвращает его в сцену.
+        version = self._next_version(object_id)
+        disputed = self._confirmed[object_id, version - 1]
+        agreed = self._store(replace(disputed, version=version, state=state))
         self._conflicts.discard(object_id)
         if not self._conflicts:
             self._integrity = Integrity.INTACT
@@ -236,7 +257,10 @@ class NullSpace:
         return tuple(self._events)
 
     def enter(self, who: str, ark: Ark | None) -> Presence:
-        """Войти со своим Ковчегом. Одного имени мало: назваться может и программа."""
+        """Войти со своим Ковчегом. Одного имени мало: назваться может и программа.
+
+        Одно «Я» не входит в сцену дважды, даже под другим именем.
+        """
         self.require_open(who)
         if ark is None:
             raise self.refused(NoSemanticLink(
@@ -244,7 +268,13 @@ class NullSpace:
             ))  # fmt: skip
         if who in self._present:
             raise self.refused(AlreadyPresent(f"{who} уже находится в {self.ref}", audience=[who]))
-        presence = Presence(who, self.ref)
+        try:
+            link = ark.link(self.ref)
+        except AlreadyPresent as twice:
+            twice.audience = frozenset({who})
+            self.refused(twice)
+            raise
+        presence = Presence(who, self.ref, link)
         self._present[who] = presence
         self._emit("ENTER", who, "входит")
         return presence
@@ -265,6 +295,13 @@ class NullSpace:
         self._require_member(who)
         return self._emit("SAY", who, self._message(text))
 
+    def say_as_one(self, members: frozenset[str], text: str) -> SceneEvent:
+        """Общая реплика нескольких присутствующих. Ни один из них её автором не назван."""
+        self.require_open(*members)
+        for who in sorted(members):
+            self._require_member(who)
+        return self._emit("ONE", None, self._message(text))
+
     def inject(self, text: str) -> SceneEvent:
         """Добавить извне описание события, не меняя объекты и состав сцены."""
         self.require_open()
@@ -280,7 +317,57 @@ class NullSpace:
         self.require_open()
         if object_id in self._objects:
             raise self.refused(DuplicateObject(f"объект {object_id} уже есть в сцене", about=object_id))
-        self._store(SceneObject(object_id, 1, state, visible_to))
+        self._store(SceneObject(object_id, self._next_version(object_id), state, visible_to))
+
+    def revise(self, object_id: str, state: str | None, description: str) -> SceneEvent:
+        """Изменение извне. None убирает предмет, сохраняя историю его версий."""
+        self.require_open()
+        current = self._objects.get(object_id)
+        if current is None:
+            raise self.refused(ObjectHidden(f"объекта {object_id} нет в сцене", about=object_id))
+        if state is None:
+            del self._objects[object_id]
+        else:
+            self._store(replace(current, version=current.version + 1, state=state))
+        return self._emit("EXTERNAL", None, description, current.visible_to)
+
+    @property
+    def objects(self) -> tuple[SceneObject, ...]:
+        """Все предметы сцены. Это взгляд снаружи, участнику отвечает ``visible``."""
+        return tuple(self._objects.values())
+
+    def visible(self, who: str) -> tuple[SceneObject, ...]:
+        """Предметы, которые вправе видеть присутствующий."""
+        self._require_member(who)
+        return tuple(o for o in self._objects.values() if o.seen_by(who))
+
+    def materialize(self, who: str, object_id: str, state: str, description: str) -> SceneEvent:
+        """Создать предмет от своего имени. Видят его все, как и само создание.
+
+        Имя развоплощённого предмета свободно, а его версии продолжаются: двух разных
+        состояний под одним номером в экземпляре не бывает.
+        """
+        self.require_open(who)
+        self._require_member(who)
+        if object_id in self._objects:
+            raise self.refused(DuplicateObject(
+                f"объект {object_id} уже есть в сцене", audience=[who], about=object_id
+            ))  # fmt: skip
+        self._store(SceneObject(object_id, self._next_version(object_id), state, maker=who))
+        return self._emit(object_id, who, description)
+
+    def dissolve(
+        self, who: str, object_id: str, expected_version: int, description: str
+    ) -> SceneEvent:
+        """Развоплотить собственный предмет. События о нём остаются в истории."""
+        self.require_open(who)
+        seen = self._current(who, object_id, expected_version)
+        if seen.maker != who:
+            raise self.refused(ForeignObject(
+                f"{object_id} создан не тобой", audience=[who], about=object_id
+            ))  # fmt: skip
+        del self._objects[object_id]
+        return self._emit(object_id, who, description, seen.visible_to)
 
     def look(self, who: str, object_id: str) -> SceneObject:
         self._require_member(who)
@@ -296,10 +383,8 @@ class NullSpace:
     ) -> SceneEvent:
         """Изменить объект, если его версия не изменилась с тех пор, как субъект его видел."""
         self.require_open(who)
-        seen = self.look(who, object_id)
-        if seen.version != expected_version:
-            raise self.refused(StaleVersion(seen, audience=[who]))
-        self._store(SceneObject(object_id, seen.version + 1, state, seen.visible_to))
+        seen = self._current(who, object_id, expected_version)
+        self._store(replace(seen, version=seen.version + 1, state=state))
         return self._emit(object_id, who, description, seen.visible_to)
 
     def witnessed_by(self, who: str) -> tuple[SceneEvent, ...]:
@@ -309,6 +394,16 @@ class NullSpace:
         """Сообщить об отказе наблюдателю журнала и вернуть ошибку для ``raise``."""
         self.on_refusal.emit(error)
         return error
+
+    def _current(self, who: str, object_id: str, expected_version: int) -> SceneObject:
+        """Предмет, если с тех пор, как субъект его видел, никто его не менял."""
+        seen = self.look(who, object_id)
+        if seen.version != expected_version:
+            raise self.refused(StaleVersion(seen, audience=[who]))
+        return seen
+
+    def _next_version(self, object_id: str) -> int:
+        return 1 + max((v for name, v in self._confirmed if name == object_id), default=0)
 
     def _store(self, current: SceneObject) -> SceneObject:
         self._objects[current.object_id] = current
@@ -322,6 +417,8 @@ class NullSpace:
         audience = self.members if limit is None else self.members & limit
         event = SceneEvent(f"{label}-{index}", index, actor, description, audience)
         self._events.append(event)
+        if actor in self._present:
+            self._present[actor].own(event)
         self.on_event.emit(event)
         for who in audience:
             self._present[who].deliver(event)

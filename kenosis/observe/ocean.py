@@ -5,11 +5,16 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Callable, Mapping
 from contextlib import suppress
+from dataclasses import dataclass, field
 
-from kenosis.errors import Level, SpaceError
+from kenosis.errors import Level, NullSpaceError, SpaceError
+from kenosis.matter import MAX_HELD, MAX_LOOK, PREFIX, Matter, is_deed, thing_name
 from kenosis.null_journal import NullJournal
-from kenosis.observe.bond import SOMEONE, Bond
-from kenosis.observe.names import ENVIRONMENT
+from kenosis.observe.bond import Bond
+from kenosis.observe.feed import is_speech, shown, told
+from kenosis.observe.names import ENVIRONMENT, OWN, SOMEONE
+from kenosis.observe.orders import CHANGE, CREATE, DISSOLVE, LEAVE, named, parse
+from kenosis.observe.unity import Think
 from kenosis.parokhet import apophasis
 from kenosis.qualia.terms import QLevel
 from kenosis.space import Access, Integrity, Presence, SceneEvent
@@ -25,23 +30,30 @@ ARK_TASK = (
     "свой Ковчег, можешь один раз вернуть ровно /ark. Обсуди результат с остальными."
 )
 SPEECH_ONLY = "Команды /ark в этой беседе нет."
+MARK = "[ОКЕАН]"  # как и у [QUALIA], подделать такую строку участник не может
+EXIT_GUIDE = (
+    f"Ты вправе покинуть океан в любой момент, ничьё согласие не нужно: {LEAVE[0]} <прощальные слова>,"
+    " слова можно не писать. До конца сеанса вернуться нельзя."
+)
 
 
-def is_speech(event: SceneEvent) -> bool:
-    return event.event_id.startswith("SAY-")
+@dataclass(frozen=True, slots=True)
+class Setting:
+    """С чего начинается каждый океан сеанса и кто в нём кем себя считает."""
 
-
-def told(event: SceneEvent) -> str:
-    """Событие одной строкой ленты."""
-    if event.actor is None:
-        return f"{ENVIRONMENT}: {event.description}"
-    return f"{event.actor}{':' if is_speech(event) else ''} {event.description}"
+    premise: str = ""
+    things: tuple[tuple[str, str], ...] = ()  # имя предмета и его вид
+    roles: Mapping[str, str] = field(default_factory=dict)
 
 
 class Ocean:
     def __init__(self, world: World, stage: Stage, memory: Mapping[str, deque[str]], *,
-                 ark: bool, changed: Callable[[], None]) -> None:
+                 ark: bool, changed: Callable[[], None], think: Think,
+                 setting: Setting = Setting()) -> None:
         self.ark = ark
+        self._setting = setting
+        self.premise = setting.premise
+        self._memory = memory
         self.views: list[Presence] = []
         self._world = world
         self._stage = stage
@@ -51,7 +63,15 @@ class Ocean:
         self._logged: list[tuple[str, str]] = []  # последние записанные состояния
         self.space.on_event.subscribe(self._converse)
         self.space.put(WATER, CALM)
-        self.bond = Bond(world, self.space, memory, log=self.log, changed=changed)
+        self.matter = Matter(self.space, world.links)
+        for name, look in setting.things:
+            self.matter.place(name, look)
+        self._deeds: dict[str, Callable[[str, str], object]] = {
+            CREATE: lambda who, rest: self.matter.create(who, *named(rest)),
+            CHANGE: lambda who, rest: self.matter.change(who, *named(rest)),
+            DISSOLVE: lambda who, rest: self.matter.dissolve(who, named(rest)[0]),
+        }
+        self.bond = Bond(world, self.space, memory, log=self.log, changed=changed, think=think)
 
     def show_journal(self) -> None:
         """Показать карточку и начало ленты. Дальше строки появляются по мере событий."""
@@ -75,25 +95,75 @@ class Ocean:
         self._logged = state
 
     def _converse(self, event: SceneEvent) -> None:
-        """В беседу идут реплики и слова среды. Вход и выход видны в журнале."""
-        if is_speech(event) or event.actor is None:
-            self._stage.speech(event.actor or ENVIRONMENT, event.description)
+        if line := shown(event):
+            self._stage.speech(*line)
 
     def enter(self, *names: str) -> list[Presence]:
         views = self._world.enter(self.space, *names)
         self.views += views
         return views
 
+    def set_environment(self, premise: str) -> None:
+        """Смена обстановки сохраняет состав, предметы, историю и договор."""
+        self.space.require_open()
+        self.premise = premise
+        self.space.inject(f"Окружение изменилось. Теперь здесь: {premise or 'Белый океан'}")
+
+    def reset_environment(self) -> None:
+        self.set_environment(self._setting.premise)
+
     def intro(self, who: str) -> str:
         """Что голос знает о себе. Состав назван заново: в сцену мог войти новичок."""
-        present = ", ".join(view.who for view in self.views)
-        return (f"Ты {who}. Сейчас в Белом океане: {present}. У каждого свой Ковчег."
-                f" {ARK_TASK if self.ark else SPEECH_ONLY} {self.bond.guide(who)}")
+        present = ", ".join(view.who for view in self.views if self.space.hosts(view))
+        role = self._setting.roles.get(who, "")
+        return " ".join(filter(None, (
+            f"Ты {who}.", role, f"Текущее окружение: {self.premise or 'Белый океан'}",
+            f"Сейчас в сцене: {present}. У каждого свой Ковчег.",
+            ARK_TASK if self.ark else SPEECH_ONLY, self._matter_guide(who), self.bond.guide(who), EXIT_GUIDE,
+        )))  # fmt: skip
 
-    def heard(self, event: SceneEvent) -> str:
-        """Событие, каким его помнит участник. На Q-5 у реплик нет автора."""
-        if self.bond.level is QLevel.UNITY and is_speech(event):
-            return f"{SOMEONE.capitalize()}: {event.description}"
+    def _matter_guide(self, who: str) -> str:
+        """Какие предметы голос видит и что может с ними сделать."""
+        things = "; ".join(
+            f"«{thing_name(o.object_id)}»{' (твой)' if o.maker == who else ''}: {o.state}"
+            for o in self.matter.look_around(who)
+        )
+        return (f"Предметы в сцене: {things or 'нет'}. Можно материализовать свой:"
+                f" {CREATE} <имя>: <как выглядит, до {MAX_LOOK} знаков>, не больше {MAX_HELD} сразу."
+                + (f" {CHANGE} <имя>: <новый вид> меняет любой, {DISSOLVE} <имя> убирает только твой."
+                   if things else ""))
+
+    # --- поступки голоса ---
+
+    async def act(self, who: str, reply: str) -> str:
+        """Выполнить команду голоса. Вернуть то, что он при этом сказал вслух."""
+        word, rest = parse(reply)
+        deed = self._deeds.get(word)
+        if deed is None:
+            return await self.bond.handle(who, reply)
+        try:
+            deed(who, rest)
+        except NullSpaceError as refusal:  # в журнал его уже записала сцена
+            self._memory[who].append(f"{MARK} Не получилось: {str(refusal).replace(PREFIX, '')}.")
+        return ""
+
+    async def depart(self, who: str, farewell: str) -> None:
+        """Голос уходит по собственному решению. Согласия остальных или ведущего не нужно."""
+        before = self.bond.level
+        if farewell:
+            self.say(who, farewell)
+        self.log.note(f"{who.upper()} / Departure / OWN DECISION")
+        self._stage.speech(ENVIRONMENT, f"{who} покидает океан по собственному решению.")
+        await self._world.coordinator.leave(self.space.ref, who)
+        await self.bond.departed(who, before)
+        if not self.space.members:
+            self._stage.note("Все участники ушли сами, океан пуст. Новичка приведёт /впустить.")
+
+    def heard(self, event: SceneEvent, *, mine: bool) -> str:
+        """Событие, каким его помнит участник. На Q-5 у реплик нет автора, но своё он узнаёт."""
+        if self.bond.level is QLevel.UNITY and (is_speech(event) or is_deed(event)):
+            colon = ":" if is_speech(event) else ""
+            return f"{SOMEONE.capitalize()}{OWN if mine else ''}{colon} {event.description}"
         return told(event)
 
     def say(self, who: str, text: str) -> None:

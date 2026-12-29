@@ -5,12 +5,11 @@ from unittest.mock import patch
 import pytest
 
 from kenosis.characters import CHARACTERS
-from kenosis.cli import main
 from kenosis.llm import ChatModel, ModelError
-from kenosis.play import Game, MAX_CALLS, Script
+from kenosis.play import Game, MAX_CALLS, Script, play_session
 from kenosis.roles import Character, Story, Tool
 from kenosis.stage import Stage
-from kenosis.stories import Shore
+from fixtures.stories import Shore
 
 
 class Watch(Script):
@@ -90,7 +89,7 @@ def test_extension_and_turn_limit():
     asyncio.run(play())
 
 
-def test_live_cli_with_mock_api(monkeypatch, capsys):
+def test_live_play_with_mock_api(monkeypatch, capsys):
     monkeypatch.setenv("KENOSIS_A_MODEL", "first")
     monkeypatch.setenv("KENOSIS_B_MODEL", "second")
     for slot in "AB":
@@ -106,13 +105,13 @@ def test_live_cli_with_mock_api(monkeypatch, capsys):
             "name": name, "arguments": json.dumps(args)}}]}
 
     with patch.object(ChatModel, "_completion", api):
-        assert main(["play", "shore", "--live", "--brain", "lucifer=B"]) == 0
+        asyncio.run(play_session(Shore(), Stage(), 2, True, ["lucifer=B"]))
     assert seen == ["first", "first", "second", "second", "first", "first"]
     assert "Берег остался тёмным" in capsys.readouterr().out
 
 
-def test_local_cli(capsys):
-    assert main(["play", "shore"]) == 0
+def test_local_play(capsys):
+    asyncio.run(play_session(Shore(), Stage(), 2, False, []))
     output = capsys.readouterr().out
     assert "Огни зажглись" in output
     assert all(name in output for name in Shore.cast)

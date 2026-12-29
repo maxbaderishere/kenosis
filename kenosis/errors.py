@@ -95,6 +95,27 @@ class ObjectHidden(SpaceError):
     level = Level.WARN
 
 
+class ForeignObject(SpaceError):
+    """Развоплотить предмет может только тот, кто его создал."""
+
+    code = "FOREIGN_OBJECT"
+    level = Level.WARN
+
+
+class NotAnObject(SpaceError):
+    """Субъект и сама среда предметами не бывают, создать их нельзя."""
+
+    code = "NOT_AN_OBJECT"
+    level = Level.WARN
+
+
+class ObjectLimit(SpaceError):
+    """Один участник не удерживает в сцене столько предметов."""
+
+    code = "OBJECT_LIMIT"
+    level = Level.WARN
+
+
 class StaleVersion(SpaceError):
     """Объект уже изменил кто-то другой. Повторять действие автоматически нельзя."""
 

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 
+from kenosis.ark import Ark
 from kenosis.errors import QualiaDenied, SpaceClosed
 from kenosis.parokhet import apophasis
 from kenosis.qualia.terms import ActKey
-from kenosis.scenarios.protocol import COLD, OCEAN, cast, ocean
-from kenosis.scenarios.registry import scenario
+from fixtures.scenarios.protocol import COLD, OCEAN, cast, ocean
+from fixtures.scenarios.registry import scenario
 from kenosis.stage import Stage
 from kenosis.space import NullSpace
 from kenosis.world import World
@@ -20,6 +21,10 @@ def _state(stage: Stage, world: World, space: NullSpace) -> None:
         f"{space.ref}: доступ {space.access}, снаружи видно {observed},"
         f" остаток {world.coordinator.review(space.ref)}."
     )
+
+
+def _link(stage: Stage, ark: Ark, space: NullSpace) -> None:
+    stage.note(f"Связь Ковчега Люцифера с {space.ref}: {'держится' if ark.is_linked(space.ref) else 'нет'}.")
 
 
 @scenario("veil", "Завеса: попытка, раскрытие и новый океан (§7)")
@@ -62,6 +67,7 @@ async def veil(stage: Stage) -> None:
     except SpaceClosed as closed:
         stage.note(f"Последняя реплика не прозвучала: {closed}.")
     _state(stage, world, space)
+    _link(stage, lucifer.subject.ark, space)
     home.say("JOAO", "Здесь всё по-прежнему.")
     _state(stage, world, home)
 
@@ -69,7 +75,9 @@ async def veil(stage: Stage) -> None:
     outcome = await world.coordinator.query(ActKey("TEST-B", space.ref.generation, "B-2"))
     stage.note(f"Поздние квитанции уточнили старый акт: {outcome}. Ощущение не повторялось.")
     again = world.directory.open(OCEAN)
+    _link(stage, lucifer.subject.ark, again)
     world.enter(again, "LUCIFER", "METATRON")
+    _link(stage, lucifer.subject.ark, again)
     try:
         await world.coordinator.carry_out(world.coordinator.admit(b, "B-3", COLD).act.key)
     except QualiaDenied as denied:

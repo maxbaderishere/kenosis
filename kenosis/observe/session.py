@@ -7,12 +7,15 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from functools import partial
 
 from kenosis.learning.sensorium import understanding
-from kenosis.llm import Model
+from kenosis.llm import Model, ModelError
+from kenosis.matter import thing_id, thing_name
+from kenosis.monitor import Reading, ThingReading
 from kenosis.observe.bond import Bond
-from kenosis.observe.depth import bench
+from kenosis.observe.depth import MEANING, bench
+from kenosis.observe.feed import is_speech
 from kenosis.observe.names import NAMES, distinct, new_name
-from kenosis.observe.ocean import RENEWED, TWO_RECORDS, Ocean
-from kenosis.observe.pace import Pace
+from kenosis.observe.ocean import RENEWED, TWO_RECORDS, Ocean, Setting
+from kenosis.observe.pace import Pace, Rounds
 from kenosis.observe.voice import Memory, Voice
 from kenosis.qualia.adapter import Sensorium
 from kenosis.qualia.terms import QLevel, Terms
@@ -30,7 +33,7 @@ class Observation:
     def __init__(self, stage: Stage, models: Sequence[Model], *, names: Sequence[str] = NAMES,
                  sensoria: Mapping[str, Sensorium] | None = None, recruit: Recruit | None = None,
                  ark: bool = False, pace: Pace = Pace(),
-                 ceiling: QLevel = QLevel.SENSORY) -> None:
+                 ceiling: QLevel = QLevel.SENSORY, setting: Setting = Setting()) -> None:
         cast = distinct(names)
         if not cast:
             raise ValueError("Нужен хотя бы один участник")
@@ -41,6 +44,7 @@ class Observation:
         self._recruit = recruit
         self._ark = ark
         self._pace = pace
+        self._setting = setting
         self._memory: dict[str, Memory] = {}
         self._talks: list[asyncio.Task[bool]] = []
         self._listeners: list[asyncio.Task[None]] = []
@@ -58,6 +62,11 @@ class Observation:
         return list(self.voices)
 
     @property
+    def staying(self) -> list[str]:
+        """Все, кроме ушедших по собственному решению."""
+        return [name for name, voice in self.voices.items() if not voice.left]
+
+    @property
     def ocean(self) -> Ocean:
         return self.oceans[-1]
 
@@ -72,6 +81,21 @@ class Observation:
     @property
     def can_admit(self) -> bool:
         return self._recruit is not None
+
+    def reading(self) -> Reading:
+        """Снимок для приборной панели ведущего."""
+        space, bond = self.space, self.bond
+        return Reading(
+            str(space.ref), space.access, space.integrity,
+            self.world.supervisor.observed(space.ref) or "UNKNOWN",
+            str(bond.level), MEANING[bond.level], str(bond.ceiling), bond.offer,
+            tuple(voice.reading(present=name in space.members) for name, voice in self.voices.items()),
+            tuple(ThingReading(thing_name(o.object_id), o.version, o.state, o.maker)
+                  for o in self.ocean.matter.things),
+            premise=self.ocean.premise, initial_premise=self._setting.premise,
+            elapsed=self.world.time.now // 1000,
+            speeches=sum(is_speech(event) or event.common for event in space.events),
+        )  # fmt: skip
 
     def show_state(self) -> None:
         """Строка состояния для ведущего: и правда о сцене, и то, что видно снаружи.
@@ -97,7 +121,7 @@ class Observation:
         """Прожить беседу без ведущего. ``False``: у какого-то голоса отказала модель."""
         if self._pace.limit is None:
             raise ValueError("Для автономного запуска нужен предел запросов")
-        await self.begin(asyncio.Barrier(len(self.voices)))
+        await self.begin(Rounds(len(self.voices)))
         try:
             done, _ = await asyncio.wait(self._talks, return_when=asyncio.FIRST_EXCEPTION)
             # Голоса, остановленные ведущим, сбоем модели не считаются.
@@ -105,16 +129,17 @@ class Observation:
         finally:
             await self.finish()
 
-    async def begin(self, barrier: asyncio.Barrier | None = None) -> None:
+    async def begin(self, rounds: Rounds | None = None) -> None:
+        self.stage.monitor(self.reading)
         self.ocean.show_journal()
         self.show_state()
         await self._show_understanding()
-        self.start_voices(barrier)
+        self.start_voices(rounds)
 
-    def start_voices(self, barrier: asyncio.Barrier | None = None) -> None:
+    def start_voices(self, rounds: Rounds | None = None) -> None:
         self._talking = True
         for view in self.ocean.views:
-            self._start_voice(view, barrier)
+            self._start_voice(view, rounds)
 
     async def part(self) -> None:
         """Остановить всех и вывести из океана, даже если он уже закрыт."""
@@ -133,13 +158,15 @@ class Observation:
         self.show_report()
 
     async def renew(self) -> None:
-        """Открыть следующий океан и впустить всех."""
+        """Открыть следующий океан и впустить всех, кто не ушёл сам."""
         self.world.directory.close(self.space.ref)
         await self.part()
         self._open_ocean()
         if not self._ark:
             self.space.inject(RENEWED)
         self.ocean.show_journal()
+        if not self.staying:
+            self.stage.note("Все участники ушли сами, поэтому океан пуст. Новичка приведёт /впустить.")
         self.show_state()
         self.start_voices()
 
@@ -157,10 +184,12 @@ class Observation:
         if self._recruit is None:
             raise ValueError("В этой беседе состав не меняется")
         name = new_name(raw, self.voices)
+        self._check_name(name)
         self._require_conversation()
         self.stage.note(f"{name} осваивает LCP. В первый раз это занимает несколько секунд.")
         model, sensorium = await self._recruit(name, slot)
         self._require_conversation()  # пока новичок учился, сцена могла измениться
+        self._check_name(name)
         self._sensoria[name] = sensorium
         self._embody(name, model)
         (view,) = self.ocean.enter(name)
@@ -168,6 +197,13 @@ class Observation:
         await self._show_understanding()
 
     # --- внутреннее ---
+
+    def _check_name(self, name: str) -> None:
+        # Даже убранные предметы сценария вернутся при /новый.
+        reserved = {thing_id(title) for title, _ in self._setting.things}
+        reserved.update(o.object_id for o in self.ocean.matter.things)
+        if thing_id(name) in reserved:
+            raise ValueError(f"Имя «{name}» уже занято предметом")
 
     def _embody(self, name: str, model: Model) -> None:
         """Подключить субъекта. За договор отвечает то, на что согласился сам голос."""
@@ -178,17 +214,27 @@ class Observation:
     def _agreed(self, name: str, terms: Terms) -> bool:
         return self.bond.promised(name, terms)
 
+    async def _think_as_one(self, carriers: Sequence[str], history: tuple[str, ...]) -> str | None:
+        """Своей модели у общего голоса нет. Платит первый из участников, у кого остались запросы."""
+        for who in carriers:
+            if self.voices[who].can_ask:
+                return await self.voices[who].lend(history)
+        raise ModelError("у участников не осталось запросов", code="REQUEST LIMIT")
+
     def _open_ocean(self) -> None:
-        ocean = Ocean(self.world, self.stage, self._memory, ark=self._ark, changed=self.show_state)
+        ocean = Ocean(self.world, self.stage, self._memory, ark=self._ark, changed=self.show_state,
+                      think=self._think_as_one, setting=self._setting)
         self.oceans.append(ocean)
-        ocean.enter(*self.voices)
+        ocean.enter(*self.staying)
+        if self._setting.premise:
+            ocean.space.inject(self._setting.premise)
         if self._ark:
             ocean.space.inject(TWO_RECORDS)
 
-    def _start_voice(self, view: Presence, barrier: asyncio.Barrier | None) -> None:
+    def _start_voice(self, view: Presence, rounds: Rounds | None) -> None:
         voice = self.voices[view.who]
         self._listeners.append(asyncio.create_task(voice.listen(self.ocean, view)))
-        self._talks.append(asyncio.create_task(voice.talk(self.ocean, barrier)))
+        self._talks.append(asyncio.create_task(voice.talk(self.ocean, rounds)))
 
     def _silence(self) -> None:
         """Остановить голоса снаружи. Ответ модели, который ещё в пути, никуда не попадёт."""
@@ -211,9 +257,10 @@ class Observation:
 
     async def _show_understanding(self) -> None:
         """Проверить обученный LCP на нынешнем составе: каждый передаёт каждому."""
-        if len(self._sensoria) < 2:
+        listening = {name: s for name, s in self._sensoria.items() if name in self.staying}
+        if len(listening) < 2:
             return
-        pairs = await asyncio.to_thread(understanding, dict(self._sensoria))
+        pairs = await asyncio.to_thread(understanding, listening)
         (speaker, listener), worst = min(pairs.items(), key=lambda pair: pair[1])
         self.ocean.log.note(f"LCP verified / Directions {len(pairs)}"
                             f" / Weakest {speaker.upper()} > {listener.upper()} {worst:.0%}")

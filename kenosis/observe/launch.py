@@ -11,6 +11,7 @@ from kenosis.llm import ChatModel, Model
 from kenosis.observe.casting import PACES, Casting, Voices, voiced_by
 from kenosis.observe.director import Director
 from kenosis.observe.names import NAMES, distinct
+from kenosis.observe.plan import Part, Plan
 from kenosis.observe.session import Observation
 from kenosis.providers import assigned
 from kenosis.qualia.adapter import Sensorium
@@ -23,15 +24,27 @@ async def observe_session(stage: Stage, voices: Voices = Voices.LOCAL, *, ark: b
                           rounds: int | None = None, ask: Ask = keyboard,
                           names: Sequence[str] = NAMES, brains: Sequence[str] = (),
                           ceiling: QLevel = QLevel.SENSORY) -> bool:
-    """Провести сеанс. С ``rounds`` ведущего нет, беседа заканчивается сама."""
-    pace = PACES[voices]
+    """Провести сеанс без особых условий: только состав, глубина и Завеса."""
+    plan = Plan(parts=tuple(Part(name) for name in distinct(names)), ceiling=int(ceiling), ark=ark,
+                title="У Завесы" if ark else "Белый океан")
+    return await simulate(stage, plan, voices, rounds=rounds, ask=ask, brains=brains)
+
+
+async def simulate(stage: Stage, plan: Plan, voices: Voices = Voices.LOCAL, *,
+                   rounds: int | None = None, ask: Ask = keyboard, brains: Sequence[str] = ()) -> bool:
+    """Провести сеанс по сценарию. С ``rounds`` ведущего нет, беседа заканчивается сама."""
+    pace, ark = PACES[voices], plan.ark
+    if plan.limit is not None:
+        pace = replace(pace, limit=plan.limit)
     if rounds is not None:
         if pace.endless:
             raise ValueError("Бесконечный диалог не делится на раунды, уберите --rounds")
         if not 1 <= rounds <= 10:
             raise ValueError("Число раундов должно быть от 1 до 10")
+        if plan.cues:
+            raise ValueError("События по времени приходят только в сеансе с ведущим, уберите --rounds")
         pace = replace(pace, limit=rounds)
-    cast = distinct(names)
+    cast = plan.names
     casting, slots = Casting(voices, ark=ark), assigned(brains, cast)
     models = [casting.voice(name, slots.get(name, "")) for name in cast]
     if voices is Voices.LOCAL:
@@ -50,12 +63,12 @@ async def observe_session(stage: Stage, voices: Voices = Voices.LOCAL, *, ark: b
             stage.note(f"{name}: {voiced_by(model)}. {limit}.")
         return model, await asyncio.to_thread(learned_sensorium, name)
 
-    stage.scene("У Завесы" if ark else "Белый океан")
+    stage.scene(plan.title)
     session = Observation(stage, models, names=cast, sensoria=sensoria, recruit=recruit, ark=ark,
-                          pace=pace, ceiling=ceiling)
+                          pace=pace, ceiling=QLevel(plan.ceiling), setting=plan.setting)
     if rounds is not None:
         return await session.run_rounds()
-    await Director(session).run(ask)
+    await Director(session, plan.cues).run(ask)
     return True
 
 

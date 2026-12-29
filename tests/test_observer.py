@@ -8,6 +8,7 @@ from kenosis.llm import ModelError
 from kenosis.observe.demo import Demo
 from kenosis.observe.director import Director
 from kenosis.observe.names import NAMES
+from kenosis.observe.plan import Plan, PlanStore
 from kenosis.observe.pace import Pace
 from kenosis.observe.session import Observation
 from kenosis.stage import Stage
@@ -216,7 +217,7 @@ def play_commands(*lines, voices=None, limit=1):
 
 
 def test_integrity_is_shown_from_the_start(capsys):
-    assert main(["observe", "--rounds", "1"]) == 0
+    assert main(["observe", "Альфа", "Бета", "--rounds", "1"]) == 0
     assert "◈ OBS/OCEAN#1 / ACCESS OPEN / INTEGRITY INTACT" in capsys.readouterr().out
 
 
@@ -304,8 +305,9 @@ def test_unexpected_failure_of_one_voice_is_not_swallowed():
     asyncio.run(check())
 
 
-def test_rounds_cli_without_keyboard(capsys):
-    assert main(["observe", "--rounds", "1", "--ark"]) == 0
+def test_rounds_cli_without_keyboard(tmp_path, capsys):
+    path = PlanStore(tmp_path).save(Plan("Проверка", ark=True))
+    assert main(["run", str(path), "--rounds", "1"]) == 0
     output = capsys.readouterr().out
     assert output.count("непредставимое") == 2
     assert "/выход" not in output
@@ -318,7 +320,7 @@ def test_rounds_cli_reports_failure_and_finishes_other_voice(monkeypatch, capsys
         return "Я здесь"
 
     monkeypatch.setattr(Demo, "respond", respond)
-    assert main(["observe", "--rounds", "1"]) == 1
+    assert main(["observe", "Альфа", "Бета", "--rounds", "1"]) == 1
     output = capsys.readouterr().out
     assert "Нет связи" in output and "Бета: Я здесь" in output
 
@@ -326,7 +328,7 @@ def test_rounds_cli_reports_failure_and_finishes_other_voice(monkeypatch, capsys
 @pytest.mark.parametrize("count", ["0", "11"])
 def test_rounds_cli_rejects_invalid_limits(count):
     with pytest.raises(SystemExit) as error:
-        main(["observe", "--rounds", count])
+        main(["observe", "Альфа", "Бета", "--rounds", count])
     assert error.value.code == 2
 
 

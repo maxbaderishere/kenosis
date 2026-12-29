@@ -4,7 +4,10 @@ from unittest.mock import patch
 
 import pytest
 
+from fixtures.stories import Council
 from kenosis.cli import main
+from kenosis.play import play_session
+from kenosis.stage import Stage
 from kenosis.llm import DEEPSEEK, GEMINI, GPT, ChatModel
 from kenosis.observe.casting import Casting, Voices
 from kenosis.providers import remote
@@ -25,7 +28,7 @@ def test_council_assigns_mixed_models_and_limits_calls(capsys):
         return "remember", {"text": "маяк"}
 
     with patch.object(ChatModel, "choose", remember):
-        assert main(["play", "council", "--live"]) == 0
+        asyncio.run(play_session(Council(), Stage(), 1, True, [], mix=True))
     assert seen == [m for m in (DEEPSEEK, GEMINI, GPT, DEEPSEEK, GEMINI) for _ in range(3)]
     assert "всего до 15" in capsys.readouterr().out
 
@@ -44,8 +47,8 @@ def test_live_does_not_implicitly_add_paid_models():
     assert [cast.voice(name).api_key for name in "АБВГ"] == ["groq", "test"] * 2
 
 
-@pytest.mark.parametrize("args", [["play", "shore"], ["observe"], ["observe", "--endless"],
-                                  ["observe", "--live", "--sonnet"]])
+@pytest.mark.parametrize("args", [["run", "my-plan"], ["observe", "А"], ["observe", "А", "--endless"],
+                                  ["observe", "А", "--live", "--sonnet"]])
 def test_mix_requires_explicit_live_and_excludes_claude(args):
     with pytest.raises(SystemExit) as exc:
         main([*args, "--mix"])

@@ -14,7 +14,7 @@ from kenosis.qualia.incidents import Incident
 from kenosis.qualia.koinonia import Koinonia, Mind, Moment, take_part
 from kenosis.qualia.terms import GrantKey, QLevel
 from kenosis.registry import review
-from kenosis.scenarios.registry import scenario
+from fixtures.scenarios.registry import scenario
 from kenosis.stage import Stage
 from kenosis.space import NullSpace
 from kenosis.world import World

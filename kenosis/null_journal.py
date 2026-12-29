@@ -97,7 +97,8 @@ class NullJournal:
         if event.actor != self.viewer and not self._concerns(event.audience):
             return
         self._last_scene = event.event_id.upper()
-        self.note(f"{self._last_scene} / {(event.actor or ENVIRONMENT).upper()}")
+        source = "SUBJECT_ID UNKNOWN" if event.common else (event.actor or ENVIRONMENT).upper()
+        self.note(f"{self._last_scene} / {source}")
 
     def _entry(self, entry: Entry) -> None:
         journal = self.world.coordinator.journal

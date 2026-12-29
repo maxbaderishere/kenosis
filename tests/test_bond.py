@@ -416,5 +416,5 @@ def test_level_is_read_as_people_type_it():
 
 
 def test_cli_sets_the_ceiling(capsys):
-    assert main(["observe", "--rounds", "1", "--level", "3"]) == 0
+    assert main(["observe", "Альфа", "Бета", "--rounds", "1", "--level", "3"]) == 0
     assert "LEVEL Q-0 / CEILING Q-3" in capsys.readouterr().out

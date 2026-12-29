@@ -37,8 +37,8 @@ class _Gate:
 
 
 class Realm(ABC):
-    def __init__(self, time: WorldTime, can_begin: Callable[[Act], bool]) -> None:
-        self.can_begin = can_begin  # открыта ли ещё среда, в которой акт допущен
+    def __init__(self, time: WorldTime, can_begin: Callable[[Act, str], bool]) -> None:
+        self.can_begin = can_begin  # открыта ли среда акта и связан ли с ней участник
         self._time = time
         self._gates: dict[ActKey, _Gate] = {}
 
@@ -54,7 +54,7 @@ class Realm(ABC):
         до закрытия среды уже прожито, и закрытие его не отменяет.
         """
         gate = self._gates.setdefault(act.key, _Gate())
-        if not self.can_begin(act):
+        if not self.can_begin(act, who):
             gate.settled.set()
         if not gate.settled.is_set() and not halt.is_set():
             gate.arrived.add(who)

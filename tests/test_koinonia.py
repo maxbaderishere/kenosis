@@ -7,7 +7,7 @@ import pytest
 
 from kenosis.clocks import NothingCanHappen, WorldTime, run_virtual
 from kenosis.qualia.koinonia import Impulse, Koinonia, Mind, find_deadlock, take_part
-from kenosis.scenarios.syzygia import AUDIBLE, think_together
+from fixtures.scenarios.syzygia import AUDIBLE, think_together
 
 NAMES = ("E", "P", "L", "M")
 

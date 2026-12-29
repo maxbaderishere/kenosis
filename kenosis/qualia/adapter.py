@@ -207,12 +207,12 @@ class SubjectAdapter:
         if act.mode is Mode.SYNAPSIS:
             phenomenon = await self._realm.join(act, self.who, halt, COMMON_PRESENT_MS)
         else:
-            blocked = halt.is_set() or not self._realm.can_begin(act)
+            blocked = halt.is_set() or not self._realm.can_begin(act, self.who)
             phenomenon = None if blocked else Phenomenon()
         if phenomenon is None:
-            # Остановился сам или среды больше нет — акта точно не было. Не дождался
+            # Остановился сам, нет среды или связи с ней — акта точно не было. Не дождался
             # других — утверждать нечего.
-            certain = halt.is_set() or not self._realm.can_begin(act)
+            certain = halt.is_set() or not self._realm.can_begin(act, self.who)
             status = ReceiptStatus.NOT_APPLIED if certain else ReceiptStatus.UNKNOWN
             return self._record(act.key, Receipt(self.who, status))
 
@@ -236,6 +236,8 @@ class SubjectAdapter:
         percept: Percept,
         phenomenon: Phenomenon,
     ) -> None:
+        if source == self.who:
+            self.subject.ark.own(key)
         self.subject.live_through(
             Experience(key, percept.channel, phenomenon, self._time.now),
             Memory(key, self.who, source, participants, percept.channel, percept.intensity),

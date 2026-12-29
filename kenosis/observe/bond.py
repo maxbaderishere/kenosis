@@ -21,7 +21,10 @@ from kenosis.null_journal import NullJournal
 from kenosis.observe.depth import (
     MEANING, QUALITIES, bench, content, how_to_share, parse_level, quality_name,
 )
+from kenosis.observe.names import OWN, SOMEONE
+from kenosis.observe.orders import parse
 from kenosis.observe.thought import SharedThought
+from kenosis.observe.unity import Think, Unity
 from kenosis.qualia.incidents import Incident
 from kenosis.qualia.journal import ActRecord
 from kenosis.qualia.koinonia import SEPARABLE_MARGIN
@@ -30,7 +33,6 @@ from kenosis.space import NullSpace
 from kenosis.world import World
 
 MARK = "[QUALIA]"  # с пробелом и скобкой имя участника начаться не может, подделать строку нельзя
-SOMEONE = "кто-то из вас"
 INTENSITY = 0.8
 ACT_MS = 1_000
 LIFETIME_MS = 3_600_000
@@ -62,6 +64,7 @@ class Bond:
         *,
         log: NullJournal,
         changed: Callable[[], None],
+        think: Think,
     ) -> None:
         self.session = log.session
         self._world = world
@@ -69,10 +72,12 @@ class Bond:
         self._memory = memory
         self._log = log
         self._changed = changed
+        self._think = think
         self._pact: _Pact | None = None
         self._offer: _Pact | None = None
         self._promised: set[tuple[str, str]] = set()  # кто согласился и на какой отпечаток
         self._thought: SharedThought | None = None
+        self._unity: Unity | None = None
         self._actions: dict[str, Callable[[str, str], Awaitable[str]]] = {
             "/предложить": self._propose,
             "/согласен": self._agree,
@@ -80,6 +85,9 @@ class Bond:
             "/отказ": self._decline,
             "/разделить": self._share,
             "/отозвать": self._withdraw,
+            "/внутри": self._within,
+            "/вместе": self._together,
+            "/порознь": self._apart,
         }
 
     # --- состояние ---
@@ -119,12 +127,19 @@ class Bond:
             for t in pact.terms.values()
         )
 
+    @property
+    def offer(self) -> str:
+        """Предложение, которое ждёт ответа, одной строкой."""
+        if self._offer is None:
+            return ""
+        waiting = ", ".join(sorted(self._offer.members - self._offer.agreed))
+        return f"{self._offer.by} предлагает {self._offer.level}, ещё не ответили: {waiting}"
+
     def describe(self) -> str:
         """Состояние для ведущего."""
         parts = [f"Связь: {self.level} ({MEANING[self.level]}). Потолок: {self.ceiling}."]
-        if self._offer is not None:
-            waiting = ", ".join(sorted(self._offer.members - self._offer.agreed))
-            parts.append(f"{self._offer.by} предлагает {self._offer.level}, ещё не ответили: {waiting}.")
+        if self.offer:
+            parts.append(f"{self.offer}.")
         if self.strangers:
             parts.append(f"Вне договора: {', '.join(sorted(self.strangers))}. Новые акты остановлены.")
         return " ".join(parts)
@@ -135,8 +150,10 @@ class Bond:
         lines = [f"Связь сейчас: {level} ({MEANING[level]}). Потолок: {self.ceiling}."]
         commands = []
         if level is QLevel.UNITY:
-            lines.append("Ты не можешь надёжно отличить свою мысль от чужой, у реплик нет автора."
-                         " Новые общие акты остановлены.")
+            lines.append("У мыслей и реплик больше нет автора. Новые общие акты остановлены.")
+            if self._unity is not None and who in self._unity.members:
+                lines.append(self._unity.guide(who))
+                commands += self._unity.commands()
         elif self.strangers:
             lines.append(f"Вне договора: {', '.join(sorted(self.strangers))}. Общие акты"
                          " остановлены, пока все не согласятся заново.")
@@ -153,7 +170,7 @@ class Bond:
         elif not self.dissolved and self.ceiling is not QLevel.SEMANTIC and len(self._space.members) > 1:
             commands.append(f"/предложить Q-N (от Q-1 до {self.ceiling}) — сменить глубину, если согласятся все")
         if level is not QLevel.SEMANTIC or (offer is not None and offer.by == who):
-            commands.append("/отозвать — сразу выйти из связи")
+            commands.append("/отозвать — сразу выйти из связи, оставшись в океане")
         if commands:
             lines.append("Вместо реплики можно вернуть одну команду: " + "; ".join(commands) + ".")
         return " ".join(lines)
@@ -162,12 +179,12 @@ class Bond:
 
     async def handle(self, who: str, reply: str) -> str:
         """Выполнить команду голоса. Вернуть то, что он при этом сказал вслух."""
-        word, _, rest = reply.strip().strip("`").strip().partition(" ")
-        action = self._actions.get(word.lower().rstrip(".,!:;"))
+        word, rest = parse(reply)
+        action = self._actions.get(word)
         if action is None:
             return reply
         try:
-            return await action(who, rest.strip())
+            return await action(who, rest)
         except NullSpaceError as refusal:
             self._tell(who, f"Не получилось: {refusal}.")
             request = action.__name__.strip("_").upper()
@@ -230,6 +247,23 @@ class Bond:
         self._changed()
         return aloud
 
+    async def departed(self, who: str, before: QLevel) -> None:
+        """Участник ушёл из океана. Его договоры координатор уже закрыл, остаётся сказать остальным.
+
+        ``before``: глубина, которая была до ухода.
+        """
+        offer, pact = self._offer, self._pact
+        if offer is not None and who in offer.members:
+            self._offer = None
+            await self._close(offer, who, "состав изменился")
+            self._tell_all(f"Предложение {offer.level} снято: {who} больше не в океане.")
+        if pact is not None and who in pact.members:
+            await self._close(pact, who, "состав изменился")
+            if before is not self.level:
+                self._tell_all(f"{who} больше не в океане, связь теперь {self.level}."
+                               " Прожитое остаётся прожитым.")
+        self._changed()
+
     async def _share(self, who: str, what: str) -> str:
         """Разделить со всеми одно качество, эпизод или продолжение мысли."""
         pact = self._pact
@@ -247,9 +281,33 @@ class Bond:
         finally:
             adapter.release(channel)
         self._told_what_was_lived(pact.level, who, text, record)
-        if self._thought is not None and self._pact is pact and not self.dissolved:
-            await self._continue_thought(self._thought, who, text)
+        if self._thought is not None and self._pact is pact:
+            if self._unity is not None:
+                self._unity.recall(text)  # акт начался до Q-5, а закончился после
+            else:
+                await self._continue_thought(self._thought, who, text)
         return ""
+
+    # --- общий контекст Q-5 ---
+
+    async def _within(self, who: str, what: str) -> str:
+        self._common_context(who).within(who, what)
+        return ""
+
+    async def _together(self, who: str, what: str) -> str:
+        await self._common_context(who).together(who, what)
+        return ""
+
+    async def _apart(self, who: str, aloud: str) -> str:
+        self._common_context(who).apart()
+        return aloud
+
+    def _common_context(self, who: str) -> Unity:
+        if self._unity is None or self.level is not QLevel.UNITY:
+            raise TermsError("общий контекст бывает только на Q-5")
+        if who not in self._unity.members:
+            raise TermsError("ты не участник этого общего контекста")
+        return self._unity
 
     # --- ведущий ---
 
@@ -278,7 +336,7 @@ class Bond:
                 await self._close(offer, offer.by, "вмешательство ведущего")
             await self._replace(pact)
             self._tell_all(f"Глубина связи изменена извне: {target} ({MEANING[target]})."
-                           " Согласия никто не давал. Выйти можно сразу: /отозвать.")
+                           " Согласия никто не давал. Выйти из связи можно сразу: /отозвать.")
             self._changed()
         elif level is not QLevel.UNITY:
             raise TermsError(f"связь уже на {level}")
@@ -367,7 +425,8 @@ class Bond:
             if level is QLevel.EMPATHIC:
                 # Акт мог начаться до Q-5, а закончиться после: автора тогда уже не назвать.
                 author = SOMEONE if self.dissolved else who
-                self._tell(name, f"Общая мысль, продолжает {author}: «{text}»")
+                mine = self._world.links[name].adapter.subject.ark.was_me(record.act.key)
+                self._tell(name, f"Общая мысль, продолжает {author}{OWN if mine else ''}: «{text}»")
             elif name == who:
                 self._tell(name, f"Ты делишься: {text}. Вместе с тобой это переживают:"
                                  f" {', '.join(sorted(lived - {who})) or 'никто'}.")
@@ -406,12 +465,17 @@ class Bond:
         self._world.coordinator.report(self.session, Incident.EGO_DISSOLUTION)
         self._log.note("Q-5 detected / New acts blocked", Level.ERROR)
         for lines in self._memory.values():
-            blurred = [re.sub(rf"^({re.escape(MARK)} Общая мысль, продолжает) [^:]+:",
-                              rf"\1 {SOMEONE}:", line) for line in lines]
+            # Имена пропадают, а то, что узнал собственный Ковчег, остаётся.
+            blurred = [re.sub(rf"^({re.escape(MARK)} Общая мысль, продолжает) [^:(]+?(?=:| \()",
+                              rf"\1 {SOMEONE}", line) for line in lines]
             lines.clear()
             lines.extend(blurred)
+        if self._pact is not None:
+            self._unity = Unity(self._world, self._space, self._pact.members, thought.texts,
+                                log=self._log, tell=self._tell, think=self._think,
+                                holds=lambda: self.level is QLevel.UNITY)
         self._tell_all("Q-5. Уже нельзя надёжно сказать, кто продолжает мысль. Новые общие акты"
-                       " остановлены. Выйти может каждый: /отозвать.")
+                       " остановлены. Открылся общий контекст. Выйти из связи может каждый: /отозвать.")
         self._changed()
 
     # --- вывод ---

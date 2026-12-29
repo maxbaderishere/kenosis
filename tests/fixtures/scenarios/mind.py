@@ -18,7 +18,7 @@ from kenosis.providence.tehom import Situation, Tehom
 from kenosis.qualia.coordinator import SERPENT
 from kenosis.qualia.incidents import Incident
 from kenosis.qualia.terms import QLevel
-from kenosis.scenarios.registry import scenario
+from fixtures.scenarios.registry import scenario
 from kenosis.stage import Stage
 from kenosis.subject import Subject
 from kenosis.world import World

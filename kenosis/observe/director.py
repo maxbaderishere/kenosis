@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+import asyncio
+from collections import deque
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 
 from kenosis.errors import NullSpaceError, SpaceError
+from kenosis.matter import PREFIX
 from kenosis.observe.depth import parse_level
-from kenosis.observe.names import ENVIRONMENT
-from kenosis.observe.ocean import CALM, ICE, WATER, is_speech
+from kenosis.observe.feed import shown
+from kenosis.observe.ocean import CALM, ICE, WATER
+from kenosis.observe.orders import CHANGE, CREATE, DISSOLVE, named
+from kenosis.observe.plan import MAX_TEXT, Cue
 from kenosis.observe.session import Observation
 from kenosis.qualia.terms import QLevel
 from kenosis.space import Access, SceneObject
@@ -27,10 +32,18 @@ class Command:
 
 
 class Director:
-    def __init__(self, session: Observation) -> None:
+    """Ведёт сеанс по строкам ведущего и по событиям, которые он назначил заранее."""
+
+    def __init__(self, session: Observation, cues: Iterable[Cue] = ()) -> None:
         self._session = session
+        self._cues = deque(sorted(cues, key=lambda cue: cue.after))
         self._stage = session.stage
         self.commands = {
+            CREATE: Command("добавить предмет — /создать имя: вид", self._add, True),
+            CHANGE: Command("изменить предмет — /изменить имя: новый вид", self._edit, True),
+            DISSOLVE: Command("удалить любой предмет — /убрать имя", self._remove, True),
+            "/окружение": Command("сменить обстановку — /окружение описание", self._environment, True),
+            "/сброс": Command("вернуть исходное окружение, сохранив предметы", self._reset, True),
             "/статус": Command("доступ и целостность океана, расход запросов", self._status),
             "/попытка": Command("принудительное воздействие, Завеса выдержит", self._force, True),
             "/раскрытие": Command("LΩ попадает в среду, океан разрушится", self._reveal, True),
@@ -54,16 +67,33 @@ class Director:
     async def run(self, ask: Ask) -> None:
         """Вести беседу, пока ведущий не выйдет или ввод не закончится."""
         await self._session.begin()
+        clock = asyncio.get_running_loop().time
+        began = clock()
+        typing: asyncio.Future[str | None] | None = None
         try:
             self._stage.offer(self._hints())
-            await self._help("")
-            while (raw := await ask()) is not None:
+            if not self._stage.guided:
+                await self._help("")
+            while True:
+                typing = typing or asyncio.ensure_future(ask())
+                due = max(0.0, began + self._cues[0].after - clock()) if self._cues else None
+                await asyncio.wait({typing}, timeout=due)
+                if typing.done():
+                    raw, typing = typing.result(), None
+                    if raw is None:
+                        return
+                else:
+                    cue = self._cues.popleft()
+                    raw = cue.line
+                    self._stage.note(f"По сценарию, {cue.after} с: {raw}")
                 line = "".join(c for c in raw if c.isprintable()).strip()
                 if line.lower() == EXIT:
                     return
                 if line:
                     await self.handle(line)
         finally:
+            if typing is not None:
+                typing.cancel()
             await self._session.finish()
 
     async def handle(self, line: str) -> None:
@@ -73,12 +103,16 @@ class Director:
         word, _, rest = line.partition(" ")
         command, space = self.commands.get(word.lower()), self._session.space
         if command is None:
-            self._stage.note(f"Команды {word} нет.")
-            await self._help("")
+            self._stage.refuse(f"Команды {word} нет.")
+            if not self._stage.guided:
+                await self._help("")
         elif command.needs_ocean and space.access is Access.CLOSED:
-            self._stage.note(f"{space.ref} уже закрыт. Следующий океан откроет /новый.")
+            self._stage.refuse(f"{space.ref} уже закрыт. Следующий океан откроет /новый.")
         else:
-            await command.run(rest.strip())
+            try:
+                await command.run(rest.strip())
+            except NullSpaceError as error:
+                self._stage.refuse(f"Команда отклонена: {str(error).replace(PREFIX, '')}.")
 
     def _hints(self) -> tuple[str, ...]:
         levels = (f"{command} Q-{n}" for command, top in (("/уровень", 4), ("/принудить", 5))
@@ -89,9 +123,27 @@ class Director:
         try:
             self._session.space.inject(text)
         except SpaceError as refusal:
-            self._stage.note(f"Событие не попало в сцену. {refusal}.")
+            self._stage.refuse(f"Событие не попало в сцену. {refusal}.")
 
     # --- команды ---
+
+    async def _add(self, request: str) -> None:
+        self._session.ocean.matter.add(*named(request))
+
+    async def _edit(self, request: str) -> None:
+        self._session.ocean.matter.edit(*named(request))
+
+    async def _remove(self, request: str) -> None:
+        self._session.ocean.matter.remove(request)
+
+    async def _environment(self, request: str) -> None:
+        if not request or len(request) > MAX_TEXT:
+            self._stage.refuse(f"Опишите окружение после /окружение (от 1 до {MAX_TEXT} знаков).")
+            return
+        self._session.ocean.set_environment(request)
+
+    async def _reset(self, _: str) -> None:
+        self._session.ocean.reset_environment()
 
     async def _help(self, _: str) -> None:
         self._stage.note("Обычный текст — событие среды, его увидят все голоса. Команды:")
@@ -118,7 +170,7 @@ class Director:
 
     async def _split(self, _: str) -> None:
         space = self._session.space
-        water = space.look(self._session.names[0], WATER)
+        water = next(o for o in space.objects if o.object_id == WATER)
         other = ICE if water.state != ICE else CALM
         self._session.world.supervisor.attest(space.ref, SceneObject(WATER, water.version, other))
         self._stage.note(
@@ -140,11 +192,11 @@ class Director:
     async def _reconcile(self, agreed: str) -> None:
         watch, space = self._session.world.supervisor, self._session.space
         if space.access is Access.OPEN:
-            self._stage.note("Сверять нечего: океан открыт.")
+            self._stage.refuse("Сверять нечего: океан открыт.")
         elif watch.dark(space.ref):
-            self._stage.note("Без телеметрии проверить сцену нечем. Сначала верните её: /телеметрия.")
+            self._stage.refuse("Без телеметрии проверить сцену нечем. Сначала верните её: /телеметрия.")
         elif space.conflicts and not agreed:
-            self._stage.note("Назовите согласованное состояние воды, например: /сверить гладь.")
+            self._stage.refuse("Назовите согласованное состояние воды, например: /сверить гладь.")
         else:
             await watch.restore(space.ref, dict.fromkeys(space.conflicts, agreed))
             self._session.show_state()
@@ -154,14 +206,14 @@ class Director:
             if raw:
                 await self._session.bond.limit(parse_level(raw))
         except NullSpaceError as refusal:
-            self._stage.note(f"Потолок не изменён: {refusal}.")
+            self._stage.refuse(f"Потолок не изменён: {refusal}.")
         self._stage.note(self._session.bond.describe())
 
     async def _impose(self, raw: str) -> None:
         try:
             await self._session.bond.impose(parse_level(raw))
         except NullSpaceError as refusal:
-            self._stage.note(f"Глубина не изменена: {refusal}.")
+            self._stage.refuse(f"Глубина не изменена: {refusal}.")
 
     async def _close(self, _: str) -> None:
         self._session.world.directory.close(self._session.space.ref)
@@ -174,7 +226,7 @@ class Director:
         try:
             await self._session.admit(name, slot.strip())
         except ValueError as error:
-            self._stage.note(f"{error}.")
+            self._stage.refuse(f"{error}.")
 
     async def _show_journal(self, _: str) -> None:
         self._stage.line("\n" + self._session.ocean.log.render())
@@ -182,8 +234,8 @@ class Director:
     async def _show_talk(self, _: str) -> None:
         self._stage.note("Беседа целиком:")
         for event in self._session.space.events:
-            if is_speech(event) or event.actor is None:
-                self._stage.speech(event.actor or ENVIRONMENT, event.description)
+            if line := shown(event):
+                self._stage.speech(*line)
 
     async def _show_records(self, _: str) -> None:
         watch = self._session.world.supervisor

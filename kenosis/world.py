@@ -11,7 +11,7 @@ from kenosis.qualia.coordinator import EDEN, AdmissionGuard, Coordinator, Runtim
 from kenosis.qualia.realm import Realm, SynapticRealm
 from kenosis.qualia.terms import Act, GrantKey, Mode, QLevel, Terms
 from kenosis.registry import RegistryError, Soul, SoulRegistry
-from kenosis.space import Access, NullSpace, Presence, SpaceDirectory
+from kenosis.space import Access, NullSpace, Presence, SpaceDirectory, SpaceRef
 from kenosis.subject import ConsentPolicy, Subject
 from kenosis.supervisor import Supervisor
 
@@ -44,9 +44,19 @@ class World:
         )
         self.supervisor = Supervisor(self.time, self.directory, self.coordinator)
 
-    def _can_begin(self, act: Act) -> bool:
+    def _can_begin(self, act: Act, who: str) -> bool:
+        """Открыта ли среда и держит ли в ней Ковчег каждого, без кого акт невозможен.
+
+        SYNAPSIS связывает Ковчеги всех участников. Реконструкция у каждого своя.
+        """
         space = self.directory.find(act.space)
-        return space is not None and space.access is Access.OPEN
+        if space is None or space.access is not Access.OPEN:
+            return False
+        return self.linked(act.space, act.participants if act.mode is Mode.SYNAPSIS else {who})
+
+    def linked(self, ref: SpaceRef, who: Iterable[str]) -> bool:
+        """Связан ли с экземпляром собственный Ковчег каждого. Имени в сцене для этого мало."""
+        return all(self.links[w].adapter.subject.ark.is_linked(ref) for w in who)
 
     def subject(
         self,

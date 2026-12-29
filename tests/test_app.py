@@ -1,14 +1,22 @@
-"""Приложение: меню, живой сеанс, сценарии и ошибки в одном окне."""
+"""Приложение: сценарии ведущего, живой сеанс, правка сцены и показания в одном окне."""
 
 import asyncio
+import io
+from dataclasses import replace
 
 import pytest
-from textual.widgets import Input, OptionList, RichLog, Select, Static
+from rich.console import Console
+from textual.widgets import Button, Digits, Input, OptionList, RichLog, Select, Static, TextArea
 
 from kenosis.app import IDLE, KenosisApp
 from kenosis.cli import main
 from kenosis.observe.casting import Voices
-from kenosis.scenarios import SCENARIOS
+from kenosis.observe.plan import Cue, Part, Plan, PlanStore, Thing
+from kenosis.ui.console import CommandMenu
+from kenosis.ui.editor import PlanEditor
+
+HARBOR = Plan("Гавань", premise="Туман над водой.", things=(Thing("маяк", "тёмный"),))
+FOREST = Plan("Лес", parts=(Part("Гамма", "Ищет тропу."),), cues=(Cue(600, "Снег"),), ceiling=3, limit=5)
 
 
 def feed(app):
@@ -23,155 +31,197 @@ def status(app):
     return str(app.query_one("#status", Static).render())
 
 
-async def until(pilot, ready):
-    """Дождаться состояния окна, не угадывая паузу.
+def message(app):
+    return str(app.query_one("#plan-message", Static).render())
 
-    Между проверками окно простаивает. ``pilot.pause`` держал бы его занятым, а сценарий
-    в соседнем потоке ждал бы GIL и шёл в десятки раз дольше.
-    """
+
+def gauge(app, key):
+    console = Console(width=60, record=True, file=io.StringIO())
+    console.print(app.query_one(f"#gauge-{key}", Static).content)
+    return console.export_text()
+
+
+def percent(app):
+    return app.query_one("#percent", Digits).value
+
+
+def things(app):
+    options = app.query_one("#things", OptionList).options
+    return [option.id for option in options[1:]]
+
+
+def warnings(app):
+    return " ".join(note.message for note in app._notifications)
+
+
+async def until(pilot, ready):
+    """Дождаться состояния окна, не угадывая паузу."""
     async with asyncio.timeout(60):
         while not ready():
             await asyncio.sleep(0.05)
         await pilot.pause()
 
 
-async def choose(pilot, key):
-    menu = pilot.app.query_one("#menu", OptionList)
-    menu.focus()
-    menu.highlighted = menu.get_option_index(key)
-    await pilot.press("enter")
-
-
 async def enter(pilot, text):
     pilot.app.query_one("#line", Input).value = text
+    pilot.app.query_one("#line", Input).focus()
     await pilot.press("enter")
 
 
-def use(play):
+async def press(pilot, selector):
+    """Нажать кнопку, даже если она ниже видимой части."""
+    pilot.app.query_one(selector, Button).press()
+    await pilot.pause()
+
+
+@pytest.fixture
+def use(tmp_path):
+    """Открыть окно с двумя сохранёнными сценариями. Первым открыта «Гавань»."""
+    store = PlanStore(tmp_path)
+    for plan in (HARBOR, FOREST):
+        store.save(plan)
+
+    def run(play, size=(150, 50)):
+        async def check():
+            app = KenosisApp(tmp_path)
+            async with app.run_test(size=size, notifications=True) as pilot:
+                await pilot.pause()
+                await play(app, pilot)
+
+        asyncio.run(check())
+
+    return run
+
+
+async def launch(app, pilot):
+    await pilot.press("f5")
+    await until(pilot, lambda: app._source is not None)
+
+
+# --- сценарии ---
+
+
+def test_only_saved_plans_are_listed(use):
+    async def play(app, pilot):
+        plans = app.query_one("#plans", OptionList)
+        assert [option.id for option in plans.options] == ["Гавань", "Лес"]
+        assert app.query_one(PlanEditor).draft() == HARBOR
+        assert status(app) == IDLE and app.query_one("#line", Input).disabled
+        await pilot.press("down", "enter")
+        await until(pilot, lambda: app.query_one("#plan-title", Input).value == "Лес")
+        assert app.query_one(PlanEditor).draft() == FOREST
+
+    use(play)
+
+
+def test_unsaved_changes_are_not_lost_silently(use):
+    async def play(app, pilot):
+        app.query_one("#plan-title", Input).value = "Черновик"
+        await press(pilot, "#plan-new")
+        assert app.query_one("#plan-confirm").display
+        await press(pilot, "#plan-cancel")
+        assert app.query_one("#plan-title", Input).value == "Черновик"
+        await press(pilot, "#plan-new")
+        await press(pilot, "#plan-discard")
+        await until(pilot, lambda: not app.query_one("#plan-title", Input).value)
+        await until(pilot, lambda: not app.query_one("#plan-confirm").display)
+
+    use(play)
+
+
+def test_plan_is_built_and_saved(use, tmp_path):
+    async def play(app, pilot):
+        await press(pilot, "#plan-new")
+        app.query_one("#plan-title", Input).value = "Маяк"
+        await press(pilot, "#plan-things .add")
+        name, look = app.query("#plan-things Input").results(Input)
+        name.value, look.value = "Ковчег", "сундук"
+        await pilot.press("f5")
+        await pilot.pause()
+        assert "не представима" in message(app) and app._lines is None  # не запущено
+        name.value, look.value = "фонарь", "горит"
+        for _ in range(2):  # свой файл перезаписывается без вопросов
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            assert (tmp_path / "Маяк.json").exists() and "Сохранено" in message(app)
+        assert app.query_one("#plans", OptionList).highlighted_option.id == "Маяк"
+
+    use(play)
+
+
+def test_broken_file_does_not_stop_the_window(tmp_path):
+    (tmp_path / "А.json").write_text("{", encoding="utf-8")
+
     async def check():
-        app = KenosisApp()
-        async with app.run_test(size=(140, 45)) as pilot:
-            await play(app, pilot)
+        app = KenosisApp(tmp_path)
+        async with app.run_test(size=(150, 50)) as pilot:
+            await pilot.pause()
+            assert "не JSON" in message(app)
+            assert app.query_one("#plans", OptionList).options[0].id == "А"
+            assert len(app.query("#plan-parts Row")) == 2  # можно собрать новый
 
     asyncio.run(check())
 
 
-def test_menu_offers_every_scenario_and_waits_for_a_choice():
+# --- сеанс ---
+
+
+def test_journal_and_dialogue_are_kept_apart(use):
     async def play(app, pilot):
-        menu = app.query_one("#menu", OptionList)
-        for key in ("sim-ocean", "sim-veil", "sim-shore", "lexicon", *(f"run-{n}" for n in SCENARIOS)):
-            assert not menu.get_option(key).disabled
-        assert status(app) == IDLE and app.query_one("#line", Input).disabled
-
-    use(play)
-
-
-def test_council_demo_and_live_stop(monkeypatch):
-    from kenosis.llm import ChatModel
-
-    async def play(app, pilot):
-        await choose(pilot, "sim-council")
-        await until(pilot, lambda: "Иду на свет" in " ".join(feed(app).split()))
-        assert "GABRIEL" in talk(app) and "METATRON" in talk(app)
-        started = asyncio.Event()
-
-        async def wait_for_api(*args):
-            started.set()
-            await asyncio.Future()
-
-        monkeypatch.setenv("OPEN_ROUTER_API", "test")
-        monkeypatch.setattr(ChatModel, "choose", wait_for_api)
-        app.query_one("#voices", Select).value = Voices.MIX
-        await pilot.pause()
-        await choose(pilot, "sim-council")
-        await until(pilot, started.is_set)
-        await pilot.press("f4")
-        await until(pilot, lambda: "Сеанс остановлен" in feed(app))
-        assert "всего до 15" in feed(app)
-
-    use(play)
-
-
-def test_ocean_is_controlled_from_the_window():
-    async def play(app, pilot):
-        await choose(pilot, "sim-ocean")
-        await until(pilot, lambda: "INTEGRITY INTACT" in status(app))
-        await enter(pilot, "/раскол")
-        await until(pilot, lambda: "INTEGRITY DEGRADED" in status(app))
-        await enter(pilot, "/сверить гладь")
-        await until(pilot, lambda: "INTEGRITY INTACT" in status(app))
-        await enter(pilot, "Снег")
-        await until(pilot, lambda: "Среда: Снег" in talk(app))
-        await enter(pilot, "/раскрытие")
-        await until(pilot, lambda: "INTEGRITY COLLAPSED" in status(app))
-        await enter(pilot, "/новый")
-        await until(pilot, lambda: "OBS/OCEAN#2" in status(app))
-        await enter(pilot, "/выход")
-        await until(pilot, lambda: "Завершено" in status(app))
-        assert app.query_one("#line", Input).disabled
-        assert app.query_one("#menu", OptionList).has_focus
-
-    use(play)
-
-
-def test_journal_and_dialogue_are_kept_apart():
-    async def play(app, pilot):
-        await choose(pilot, "sim-ocean")
+        await launch(app, pilot)
         await until(pilot, lambda: "Бета: Я здесь" in talk(app) and "/ БЕТА" in feed(app))
-        assert app.query_one("#dialogue").display
+        assert "Среда: Туман над водой." in talk(app)
         assert "Я здесь" not in feed(app) and "PROTOCOL LEVEL:" in feed(app)
+        assert "/раскрытие" not in feed(app)  # команды открывает F6, журнал они не занимают
         assert "[INFO]" not in talk(app) and "SAY-" not in talk(app)
-        await choose(pilot, "run-cogito")  # у сценария одна лента: порядок рассказа важен
-        await until(pilot, lambda: "All of them." in feed(app))
-        assert not app.query_one("#dialogue").display and not talk(app)
 
     use(play)
 
 
-def test_speech_does_not_disturb_the_line_being_typed():
+def test_speech_does_not_disturb_the_line_being_typed(use):
     async def play(app, pilot):
-        await choose(pilot, "sim-ocean")
+        await launch(app, pilot)
         line = app.query_one("#line", Input)
         await until(pilot, lambda: line.has_focus)
         await pilot.press(*"/рас")
         await until(pilot, lambda: "Бета: Я здесь" in talk(app))
-        assert line.value == "/рас"
         await until(pilot, lambda: line._suggestion == "/раскрытие")
-        await pilot.press("escape")  # меню открыто, сеанс продолжается
-        assert not line.disabled and "Завершено" not in status(app)
+        assert line.value == "/рас"
+        await pilot.press("f2")  # открыты сценарии, сеанс продолжается
+        assert not line.disabled and "идёт" in status(app)
 
     use(play)
 
 
-def test_new_choice_ends_the_previous_session_first():
+def test_finished_session_keeps_the_last_reading_and_locks_the_controls(use):
     async def play(app, pilot):
-        await choose(pilot, "sim-ocean")
-        await until(pilot, lambda: "INTEGRITY INTACT" in status(app))
+        await launch(app, pilot)
+        await pilot.press("f4")
+        await until(pilot, lambda: "Гавань: завершено" in status(app))
+        assert "0 из 2" in gauge(app, "members") and percent(app) == "-"
+        for selector in ("#line", "#open-commands", "#scene", "#admit"):
+            assert app.query_one(selector).disabled
+
+    use(play)
+
+
+def test_new_launch_ends_the_previous_session_first(use):
+    async def play(app, pilot):
+        await launch(app, pilot)
         told = []
         tell = app.tell
         app.tell = lambda text: (told.append(text), tell(text))
-        await choose(pilot, "run-cogito")
-        await until(pilot, lambda: "Завершено" in status(app) and "All of them." in feed(app))
+        for title in ("Пропущен", "Лес"):  # второй запуск раньше, чем закончился первый сеанс
+            app._start(PlanEditor.Launch(replace(FOREST, title=title), Voices.LOCAL))
+        await until(pilot, lambda: "Лес: идёт" in status(app) and app._source is not None)
         assert any("LEAVE-" in text for text in told)  # вышли сами, а не оборваны
-        assert "LEAVE-" not in feed(app)  # лента уже принадлежит сценарию
+        assert "LEAVE-" not in feed(app) and "Гамма" in gauge(app, "members")
+        assert not any("Пропущен" in text for text in told)
 
     use(play)
 
 
-def test_only_the_last_of_quick_choices_is_played():
-    async def play(app, pilot):
-        await choose(pilot, "sim-ocean")
-        await until(pilot, lambda: "INTEGRITY INTACT" in status(app))
-        menu = app.query_one("#menu", OptionList)
-        for key in ("run-fleet", "run-cogito"):  # второй выбор раньше, чем закончился сеанс
-            app._choose(OptionList.OptionSelected(menu, menu.get_option(key), 0))
-        await until(pilot, lambda: "All of them." in feed(app))
-        assert "С каналом" not in feed(app)
-
-    use(play)
-
-
-def test_missing_key_is_reported_and_the_window_stays(tmp_path, monkeypatch):
+def test_missing_key_is_reported_and_the_window_stays(use, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     for name in ("GROQ_API_KEY", "KENOSIS_A_KEY", "KENOSIS_A_URL"):
         monkeypatch.delenv(name, raising=False)
@@ -179,28 +229,196 @@ def test_missing_key_is_reported_and_the_window_stays(tmp_path, monkeypatch):
     async def play(app, pilot):
         app.query_one("#voices", Select).value = Voices.LIVE
         await pilot.pause()
-        await choose(pilot, "sim-ocean")
+        await pilot.press("f5")
         await until(pilot, lambda: "нужен GROQ_API_KEY" in feed(app))
-        await choose(pilot, "lexicon")
-        await until(pilot, lambda: not app.query_one("#line", Input).disabled)
-        await enter(pilot, "tehom")
-        await until(pilot, lambda: "TEHOM" in feed(app))
-        await pilot.press("f4")
-        await until(pilot, lambda: "Словарь Плеромы. Завершено" in status(app))
+        assert "GROQ_API_KEY" in warnings(app) and "завершено" in status(app)
+        await pilot.press("f2")
+        app.query_one("#voices", Select).value = Voices.LOCAL
+        await pilot.pause()
+        await launch(app, pilot)
 
     use(play)
 
 
-def test_gabriel_meets_providence_in_the_window():
+def test_window_closes_in_the_middle_of_a_session(use):
     async def play(app, pilot):
-        await choose(pilot, "sim-shore")
-        await until(pilot, lambda: "Снаружи видно: INTACT" in status(app))
-        await enter(pilot, "коснуться")
-        await until(pilot, lambda: "Я вижу круги" in feed(app))
-        await pilot.press("f4")
-        await until(pilot, lambda: "Вы вышли" in feed(app))
+        await launch(app, pilot)
+        await pilot.press("ctrl+q")
+        await asyncio.sleep(0.6)  # таймер показаний успеет сработать
 
     use(play)
+
+
+# --- правка идущей сцены ---
+
+
+def test_objects_are_edited_while_voices_talk(use):
+    async def play(app, pilot):
+        await launch(app, pilot)
+        assert things(app) == ["маяк"]
+        name, look = app.query_one("#thing-name", Input), app.query_one("#thing-look", Input)
+        name.value, look.value = "Старый Фонарь", "горит"
+        await press(pilot, "#apply-thing")
+        await until(pilot, lambda: things(app) == ["маяк", "старый фонарь"])
+        assert "Появляется предмет «старый фонарь»: горит" in talk(app)
+        assert not name.value and not look.value  # поля готовы для следующего
+
+        listed = app.query_one("#things", OptionList)
+        listed.focus()
+        listed.highlighted = 1
+        await pilot.press("enter")
+        assert name.value == "маяк" and name.disabled and look.value == "тёмный" and look.has_focus
+        look.value = "светит"
+        await pilot.press("enter")
+        await until(pilot, lambda: "Теперь «маяк»: светит" in talk(app))
+        await press(pilot, "#remove-thing")
+        await until(pilot, lambda: things(app) == ["старый фонарь"])
+        assert not name.disabled and app.query_one("#remove-thing").disabled
+
+        listed.focus()
+        listed.highlighted = 1
+        await pilot.press("delete")
+        await until(pilot, lambda: not things(app))
+
+    use(play)
+
+
+def test_environment_is_replaced_and_restored(use):
+    async def play(app, pilot):
+        await launch(app, pilot)
+        area = app.query_one("#environment", TextArea)
+        assert area.text == HARBOR.premise
+        area.text = "Лес под снегом.\nТихо."
+        await press(pilot, "#replace-place")
+        await until(pilot, lambda: "Теперь здесь: Лес под снегом. Тихо." in talk(app))
+        await until(pilot, lambda: area.text == "Лес под снегом. Тихо.")
+        await press(pilot, "#restore-place")
+        await until(pilot, lambda: f"Теперь здесь: {HARBOR.premise}" in talk(app))
+        assert area.text == HARBOR.premise and things(app) == ["маяк"]
+
+    use(play)
+
+
+def test_readings_do_not_erase_unfinished_edits(use):
+    async def play(app, pilot):
+        await launch(app, pilot)
+        area, name = app.query_one("#environment", TextArea), app.query_one("#thing-name", Input)
+        area.focus()
+        area.move_cursor(area.document.end)
+        await pilot.press(*" Ночь")
+        cursor, name.value = area.cursor_location, "сту"
+        await enter(pilot, "/создать стол: белый")
+        await enter(pilot, "/окружение Лес")
+        await until(pilot, lambda: "Теперь здесь: Лес" in talk(app) and "стол" in things(app))
+        await asyncio.sleep(1.2)  # за это время показания обновятся несколько раз
+        assert area.text == f"{HARBOR.premise} Ночь" and area.cursor_location == cursor
+        assert name.value == "сту"
+
+    use(play)
+
+
+def test_refused_edit_is_shown_over_the_window(use):
+    async def play(app, pilot):
+        await launch(app, pilot)
+        await enter(pilot, "/создать маяк: второй")
+        await until(pilot, lambda: "уже есть" in warnings(app))
+        app.query_one("#thing-name", Input).value = "Ковчег"
+        app.query_one("#thing-look", Input).value = "сундук"
+        await press(pilot, "#apply-thing")
+        assert "не представима" in warnings(app) and things(app) == ["маяк"]
+
+    use(play)
+
+
+def test_newcomer_is_admitted_from_the_panel(use):
+    async def play(app, pilot):
+        await launch(app, pilot)
+        app.query_one("#newcomer", Input).value = "Гамма"
+        await press(pilot, "#admit-newcomer")
+        await until(pilot, lambda: "3 из 3" in gauge(app, "members"))
+
+    use(play)
+
+
+# --- показания и команды ---
+
+
+def test_stability_follows_the_scene(use):
+    async def play(app, pilot):
+        await launch(app, pilot)
+        assert percent(app) == "100" and "50/50" in gauge(app, "stability")
+        await enter(pilot, "/раскол")
+        await until(pilot, lambda: percent(app) == "55")
+        assert "DEGRADED" in gauge(app, "ocean") and "две версии" in gauge(app, "stability")
+        await enter(pilot, "/сверить гладь")
+        await until(pilot, lambda: percent(app) == "100")
+        await enter(pilot, "/раскрытие")
+        await until(pilot, lambda: percent(app) == "0")
+        await enter(pilot, "/новый")
+        await until(pilot, lambda: percent(app) == "100")
+
+    use(play)
+
+
+def test_command_list_runs_commands_and_the_session_goes_on_under_it(use):
+    async def play(app, pilot):
+        await launch(app, pilot)
+        await pilot.press("f6")
+        await until(pilot, lambda: isinstance(app.screen, CommandMenu))
+        await until(pilot, lambda: "Бета: Я здесь" in talk(app))  # беседа под списком продолжается
+        commands = app.screen.query_one("#commands", OptionList)
+        commands.highlighted = commands.get_option_index("/раскол")
+        await pilot.press("enter")
+        await until(pilot, lambda: percent(app) == "55")
+        await pilot.press("f6")
+        await until(pilot, lambda: isinstance(app.screen, CommandMenu))
+        commands = app.screen.query_one("#commands", OptionList)
+        commands.highlighted = commands.get_option_index("/уровень Q-")
+        await pilot.press("enter")
+        line = app.query_one("#line", Input)
+        await until(pilot, lambda: line.has_focus)
+        await pilot.press("3", "enter")  # начатую команду дописывает ведущий
+        await until(pilot, lambda: "Потолок: Q-3" in feed(app))
+
+    use(play)
+
+
+def test_every_listed_command_is_known_to_the_director():
+    from kenosis.clocks import run_virtual
+    from kenosis.observe.director import Director
+    from kenosis.observe.session import Observation
+    from kenosis.stage import Stage
+    from kenosis.ui.console import _GROUPS
+
+    async def known():
+        return Director(Observation(Stage(lambda _: None), (None, None))).commands
+
+    commands = run_virtual(known())
+    assert all(c.line.split()[0] in commands for _, group in _GROUPS for c in group)
+
+
+def test_glossary_opens_over_the_window(use):
+    async def play(app, pilot):
+        await pilot.press("f1")
+        await pilot.pause()
+        await pilot.press(*"tehom")
+        await pilot.pause()
+        found = str(app.screen.query_one("#found", Static).render())
+        assert "TEHOM" in found and "COGITO" not in found.splitlines()
+        await pilot.press("escape")
+        await pilot.pause()
+        assert len(app.screen_stack) == 1
+
+    use(play)
+
+
+def test_narrow_window_shows_the_scene_under_the_dialogue(use):
+    async def play(app, pilot):
+        await launch(app, pilot)
+        assert app.query_one("#board").region.y > app.query_one("#entry").region.y
+        assert app.query_one("#board").region.width == 80
+
+    use(play, size=(80, 40))
 
 
 def test_without_a_terminal_the_app_asks_for_a_command(capsys):

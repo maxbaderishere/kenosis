@@ -47,9 +47,19 @@ def quality_name(channel: str) -> str:
     return _NAMES.get(channel, channel)
 
 
+def plain(text: str) -> str:
+    """Одна строка без управляющих символов."""
+    return "".join(c for c in " ".join(text.split()) if c.isprintable()).strip()
+
+
+def fragment(what: str) -> str:
+    """Слова голоса, которые станут эпизодом или мыслью."""
+    return plain(what)[:MAX_TEXT].strip("«»\"' ")
+
+
 def content(level: QLevel, what: str) -> tuple[str, str]:
     """Канал и то, чем делится голос. Ощущения и чувства названы заранее, остальное — его слова."""
-    text = "".join(c for c in " ".join(what.split()) if c.isprintable())[:MAX_TEXT].strip("«»\"' ")
+    text = fragment(what)
     if not text:
         raise TermsError(f"не сказано, чем делиться. {how_to_share(level)}")
     named = QUALITIES[level]

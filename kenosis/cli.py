@@ -9,9 +9,9 @@ import argparse
 import asyncio
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
 from kenosis.stage import Stage
-from kenosis.stories import STORIES
 from kenosis.terminal import terminal_writer
 
 Run = Callable[[argparse.Namespace, Stage], int]  # возвращает код выхода
@@ -54,32 +54,25 @@ def _parser() -> argparse.ArgumentParser:
         added.set_defaults(run=run)
         return added
 
-    command("list", _list, "показать сценарии")
-    _play_options(command("play", _play, "разыграть сюжет с персонажами"))
-    command("run", _run, "разыграть сценарии").add_argument("names", nargs="+", metavar="имя|all")
-    command("console", _console, "войти в Белый океан Габриэлом")
-    _observe_options(command("observe", _observe, "запустить Нулевое пространство и управлять им извне"))
+    command("list", _list, "показать пользовательские сценарии из simulations")
+    run = command("run", _observe, "открыть сценарий по имени из списка или пути к JSON")
+    run.add_argument("plan", metavar="СЦЕНАРИЙ")
+    run.set_defaults(names=[], level=None)
+    _voice_options(run)
+    observe = command("observe", _observe, "задать состав участников или открыть свой JSON")
+    observe.add_argument("names", nargs="*", metavar="ИМЯ", help="имена участников")
+    observe.add_argument("--plan", metavar="ФАЙЛ", help="сценарий из конструктора")
+    observe.add_argument("--level", type=int, choices=range(5), metavar="N",
+                         help="потолок глубины связи Q-0…Q-4, по умолчанию 1")
+    _voice_options(observe)
     command("lexicon", _lexicon, "словарь Плеромы").add_argument(
         "term", nargs="?", default="", help="часть имени, например tehom")
     return parser
 
 
-def _play_options(play: argparse.ArgumentParser) -> None:
-    play.add_argument("story", choices=STORIES)
-    play.add_argument("--live", action="store_true", help="подключить API моделей с инструментами")
-    play.add_argument("--mix", action="store_true",
-                      help="с --live чередовать DeepSeek, Gemini и GPT через OpenRouter (платно, по умолчанию в council)")
-    play.add_argument("--brain", action="append", default=[], metavar="ИМЯ=СЛОТ",
-                      help="с --live назначить A, B, DEEPSEEK, GEMINI или GPT")
-    play.add_argument("--rounds", type=int, choices=range(1, 11), metavar="N",
-                      help="предел раундов от 1 до 10, по умолчанию 1 в council, 2 в shore")
-
-
-def _observe_options(observe: argparse.ArgumentParser) -> None:
-    observe.add_argument("names", nargs="*", metavar="ИМЯ", help="состав, по умолчанию Альфа и Бета")
+def _voice_options(observe: argparse.ArgumentParser) -> None:
     observe.add_argument("--brain", action="append", default=[], metavar="ИМЯ=СЛОТ",
                          help="с --live назначить A, B, DEEPSEEK, GEMINI, GPT или LOCAL без запросов")
-    observe.add_argument("--ark", action="store_true", help="сценарий «У Завесы»")
     observe.add_argument("--live", action="store_true", help="отправлять события в API вместо локальной демонстрации")
     observe.add_argument("--mix", action="store_true",
                          help="с --live чередовать DeepSeek, Gemini и GPT через OpenRouter (платно)")
@@ -87,8 +80,6 @@ def _observe_options(observe: argparse.ArgumentParser) -> None:
                          help="с --live использовать платный Claude Sonnet 5.6 для всех голосов")
     observe.add_argument("--endless", action="store_true",
                          help="бесконечный диалог Claude Sonnet 5.6 без предела запросов, платно")
-    observe.add_argument("--level", type=int, choices=range(5), default=1, metavar="N",
-                         help="потолок глубины связи Q-0…Q-4, по умолчанию 1")
     observe.add_argument("--rounds", type=int, choices=range(1, 11), metavar="N",
                          help="без ввода с клавиатуры, по N запросов на голос (1–10)")
 
@@ -97,56 +88,32 @@ def _observe_options(observe: argparse.ArgumentParser) -> None:
 
 
 def _list(_: argparse.Namespace, stage: Stage) -> int:
-    from kenosis.scenarios import SCENARIOS
+    from kenosis.observe.plan import PlanError, PlanStore
 
-    stage.rows((s.name, s.title) for s in SCENARIOS.values())
-    stage.rows((f"play {key}", story.title) for key, story in STORIES.items())
-    return 0
-
-
-def _play(args: argparse.Namespace, stage: Stage) -> int:
-    from kenosis.llm import ModelError
-    from kenosis.play import play_session
-
-    if args.mix and not args.live:
-        raise UsageError("Для платного режима --mix нужен --live")
-    council = args.story == "council"
-    rounds = args.rounds or (1 if council else 2)
-    try:
-        asyncio.run(play_session(STORIES[args.story](), stage, rounds, args.live, args.brain,
-                                 mix=council or args.mix))
-    except ValueError as error:
-        raise UsageError(str(error)) from error
-    except ModelError as error:
-        stage.log("ERROR", str(error))
-        return 1
-    return 0
-
-
-def _run(args: argparse.Namespace, stage: Stage) -> int:
-    from kenosis.scenarios import SCENARIOS
-
-    if unknown := [name for name in args.names if name not in (*SCENARIOS, "all")]:
-        raise UsageError(f"нет сценария {', '.join(unknown)}, доступны: {', '.join(SCENARIOS)}, all")
-    for name in SCENARIOS if "all" in args.names else args.names:
-        stage.banner(SCENARIOS[name].title)
-        SCENARIOS[name].run(stage)
-    return 0
-
-
-def _console(_: argparse.Namespace, stage: Stage) -> int:
-    from kenosis.console import converse
-
-    asyncio.run(converse(stage=stage))
+    store = PlanStore(Path("simulations"))
+    files = store.titles()
+    if not files:
+        stage.line("Пока нет сценариев. Запустите kenosis без аргументов и создайте свой.")
+        return 0
+    rows = []
+    for name, path in files.items():
+        try:
+            title = store.load(path).title
+        except PlanError as error:
+            title = f"Ошибка: {error}"
+        rows.append((name, title))
+    stage.rows(rows)
     return 0
 
 
 def _observe(args: argparse.Namespace, stage: Stage) -> int:
     from kenosis.observe.casting import Voices
-    from kenosis.observe.launch import observe_session
-    from kenosis.observe.names import NAMES
-    from kenosis.qualia.terms import QLevel
+    from kenosis.observe.launch import simulate
+    from kenosis.observe.names import distinct
+    from kenosis.observe.plan import Part, Plan, PlanStore
 
+    if args.plan is not None and (args.names or args.level is not None):
+        raise UsageError("Состав и --level задаёт сам сценарий, уберите их")
     if args.mix and (args.sonnet or args.endless):
         raise UsageError("--mix несовместим с --sonnet и --endless")
     if args.mix and not args.live:
@@ -156,10 +123,18 @@ def _observe(args: argparse.Namespace, stage: Stage) -> int:
     voices = (Voices.ENDLESS if args.endless else Voices.SONNET if args.sonnet
               else Voices.MIX if args.mix else Voices.LIVE if args.live else Voices.LOCAL)
     try:
-        done = asyncio.run(observe_session(
-            stage, voices, ark=args.ark, rounds=args.rounds, names=args.names or NAMES,
-            brains=args.brain, ceiling=QLevel(args.level),
-        ))  # fmt: skip
+        if args.plan is not None:
+            store = PlanStore(Path("simulations"))
+            path = Path(args.plan)
+            if args.command == "run":
+                path = store.titles().get(args.plan, path)
+            plan = store.load(path)
+        else:
+            if not args.names:
+                raise UsageError("Укажите имена участников или --plan ФАЙЛ")
+            plan = Plan(parts=tuple(Part(name) for name in distinct(args.names)),
+                        ceiling=1 if args.level is None else args.level)
+        done = asyncio.run(simulate(stage, plan, voices, rounds=args.rounds, brains=args.brain))
     except ValueError as error:
         raise UsageError(str(error)) from error
     return 0 if done else 1

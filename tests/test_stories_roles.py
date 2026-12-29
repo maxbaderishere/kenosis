@@ -1,6 +1,8 @@
+import asyncio
+
 import pytest
 
-from kenosis.stories import STORIES
+from fixtures.stories import STORIES
 
 
 @pytest.mark.parametrize(
@@ -61,9 +63,10 @@ def test_council_requires_both_transmission_and_reception(sent, ending):
 
 
 def test_council_demo_connects_all_five_in_one_round(capsys):
-    from kenosis.cli import main
+    from kenosis.play import play_session
+    from kenosis.stage import Stage
 
-    assert main(["play", "council", "--rounds", "1"]) == 0
+    asyncio.run(play_session(STORIES["council"](), Stage(), 1, False, []))
     output = capsys.readouterr().out
     assert "Иду на свет" in output
     assert all(name in output for name in STORIES["council"].cast)

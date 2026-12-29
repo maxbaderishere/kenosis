@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from kenosis.errors import Level
 from kenosis.qualia.audit import explain
 from kenosis.qualia.journal import ActRecord
+
+if TYPE_CHECKING:
+    from kenosis.monitor import Monitor
 
 
 class Stage:
@@ -16,6 +19,8 @@ class Stage:
     Беседа и всё остальное — разные ленты. Если место для вывода одно, их разделяет
     пустая строка. ``speak`` печатает беседу, по умолчанию так же, как остальное.
     """
+
+    guided = False  # показывает ли место вывода команды ведущего само
 
     def __init__(self, write: Callable[[str], None] = print,
                  speak: Callable[[str], None] | None = None) -> None:
@@ -52,6 +57,10 @@ class Stage:
         """Состояние, которое важно видеть всегда. В обычном выводе это просто строка."""
         self.note(text)
 
+    def refuse(self, text: str) -> None:
+        """Команда ведущего не выполнена. Окно показывает это поверх лент."""
+        self.note(text)
+
     def speech(self, who: str, text: str) -> None:
         """Реплика живой беседы. С техническим журналом она не смешивается (§13.5)."""
         self._switch(speech=True)
@@ -59,6 +68,9 @@ class Stage:
 
     def offer(self, commands: Iterable[str]) -> None:
         """Подсказать команды текущего сеанса. Обычному выводу подсказки не нужны."""
+
+    def monitor(self, source: Monitor) -> None:
+        """Подключить показания текущего сеанса. Обычному выводу приборы не нужны."""
 
     def say(self, who: str, text: str) -> None:
         self._write(f"  {who}: «{text}»")

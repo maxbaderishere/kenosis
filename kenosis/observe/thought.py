@@ -36,6 +36,7 @@ class SharedThought:
     def __init__(self, members: Iterable[str], time: WorldTime) -> None:
         self._koinonia = Koinonia(sorted(members), time, width=WIDTH)
         self._said: dict[str, set[str]] = {who: set() for who in self._koinonia.members}
+        self.texts: list[str] = []  # всё сказанное по порядку, без имён
 
     @property
     def separable(self) -> bool:
@@ -49,6 +50,7 @@ class SharedThought:
 
     async def extend(self, who: str, text: str) -> float:
         """Продолжить мысль. Чем больше чужих слов, тем шире открытость. Вернуть их долю."""
+        self.texts.append(text)
         words = _stems(text)
         others = {stem for name, said in self._said.items() if name != who for stem in said}
         echo = len(words & others) / len(words) if words else 0.0

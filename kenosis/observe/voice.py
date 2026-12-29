@@ -6,9 +6,13 @@ import asyncio
 from collections import deque
 from contextlib import suppress
 
+from kenosis.errors import Level
 from kenosis.llm import Model, ModelError
+from kenosis.monitor import MemberReading, VoiceState
+from kenosis.observe.depth import plain
 from kenosis.observe.ocean import Ocean
-from kenosis.observe.pace import Pace
+from kenosis.observe.orders import LEAVE, parse
+from kenosis.observe.pace import Pace, Rounds
 from kenosis.space import Presence
 from kenosis.stage import Stage
 
@@ -40,21 +44,38 @@ class Voice:
         self._tried_ark = False
         self._silences = 0  # подряд
         self._failures = 0  # подряд
+        self._state = VoiceState.READY
+        self._fault = ""
 
     async def listen(self, ocean: Ocean, view: Presence) -> None:
         async for event in view:
-            self.memory.append(ocean.heard(event))
+            self.memory.append(ocean.heard(event, mine=view.mine(event)))
 
-    async def talk(self, ocean: Ocean, barrier: asyncio.Barrier | None) -> bool:
-        """Говорить до предела запросов. ``False``: голос отключён из-за сбоя модели."""
-        while self._pace.allows(self.calls):
+    async def talk(self, ocean: Ocean, rounds: Rounds | None) -> bool:
+        """Говорить, пока есть запросы и желание. ``False``: голос отключён из-за сбоя модели."""
+        try:
+            return await self._converse(ocean, rounds)
+        except asyncio.CancelledError:
+            if not self.left:  # решение уйти важнее того, что беседу остановили снаружи
+                self._state = VoiceState.STOPPED
+            raise
+        except Exception as error:
+            self._state, self._fault = VoiceState.FAILED, type(error).__name__
+            ocean.log.note(f"{self.who.upper()} / INTERNAL ERROR / Voice disconnected", Level.ERROR)
+            raise
+        finally:
+            if rounds is not None:
+                rounds.leave()
+
+    async def _converse(self, ocean: Ocean, rounds: Rounds | None) -> bool:
+        while self.can_ask:
             if self.calls:
-                if barrier is not None:
-                    try:
-                        await barrier.wait()
-                    except asyncio.BrokenBarrierError:
-                        barrier = None  # Один из голосов отключён, дальше каждый в своём темпе.
+                self._state = VoiceState.PAUSED
+                if rounds is not None:
+                    await rounds.wait()
                 await self._rest()
+                if not self.can_ask:  # пока голос ждал, его запрос мог взять общий ответ
+                    break
             else:
                 await asyncio.sleep(0)
             try:
@@ -65,20 +86,41 @@ class Voice:
                     continue
                 ocean.log.note(f"{self.who.upper()} / {error.code} / Voice disconnected", "ERROR")
                 self._stage.note(f"{self.who}: {error}. Голос отключён.")
-                if barrier is not None:
-                    await barrier.abort()
+                self._state, self._fault = VoiceState.FAILED, error.code
                 return False
-            self._failures = 0
+            self._failures, self._fault = 0, ""
             if not reply or not reply.strip():
                 self._silences += 1
                 continue
             self._silences = 0
             await self._act(ocean, reply)
+            if self.left:
+                return True
+        self._state = VoiceState.EXHAUSTED
         ocean.log.note(f"{self.who.upper()} / Request limit reached / {self.calls}")
         return True
 
+    @property
+    def left(self) -> bool:
+        """Ушёл ли голос сам. В этот сеанс он уже не возвращается."""
+        return self._state is VoiceState.LEFT
+
+    def reading(self, *, present: bool) -> MemberReading:
+        return MemberReading(self.who, self._state, present, self.calls, self._pace.limit,
+                             self._silences, self._fault)
+
+    @property
+    def can_ask(self) -> bool:
+        return self._pace.allows(self.calls)
+
+    async def lend(self, history: tuple[str, ...]) -> str | None:
+        """Отдать один свой запрос общему голосу. Личную историю он не получает."""
+        self.calls += 1
+        return await self._model.respond(history)
+
     async def _ask(self, ocean: Ocean) -> str | None:
         self.calls += 1
+        self._state = VoiceState.THINKING
         self.memory.news.clear()
         return await self._model.respond((ocean.intro(self.who), *self.memory))
 
@@ -89,9 +131,12 @@ class Voice:
                 self._tried_ark = True
                 ocean.explain_ark(self.who)
             return
-        aloud = await ocean.bond.handle(self.who, reply)
-        text = "".join(c for c in " ".join(aloud.split()) if c.isprintable())
-        if text.strip():
+        word, rest = parse(reply)
+        if word in LEAVE:
+            self._state = VoiceState.LEFT  # решение принято, отменить его остановкой беседы нельзя
+            await ocean.depart(self.who, plain(rest))
+            return
+        if text := plain(await ocean.act(self.who, reply)):
             ocean.say(self.who, text)
 
     async def _rest(self) -> None:
@@ -102,6 +147,7 @@ class Voice:
 
     async def _wait_out(self, ocean: Ocean, error: ModelError) -> None:
         self._failures += 1
+        self._state, self._fault = VoiceState.RETRYING, error.code
         pause = self._pace.retry(self._failures)
         ocean.log.note(f"{self.who.upper()} / {error.code} / Retry in {pause:.0f} s", "WARN")
         await asyncio.sleep(pause)

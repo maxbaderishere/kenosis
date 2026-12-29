@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
+from kenosis.errors import NullSpaceError
 from kenosis.llm import ModelError
+from kenosis.matter import Matter, is_deed, thing_name
 from kenosis.providers import MIX_SLOTS, PROVIDERS, assigned, configuration, remote
 from kenosis.roles import Action, Brain, Character, Story, Tool
 from kenosis.space import SceneEvent
@@ -56,6 +58,8 @@ class Game:
                 raise ValueError(f"Проверьте состав персонажей, роль {who}")
             subject = self.world.subject(who, policy=lambda _: False).subject
             self.players[who] = Player(characters[who](subject), brains[who])
+        self.matter = Matter(self.space, self.world.links)
+        self.gone: set[str] = set()  # ушли сами и до конца игры не вернутся
         self.space.on_event.subscribe(self._receive)
 
     def _receive(self, event: SceneEvent) -> None:
@@ -63,12 +67,26 @@ class Game:
             self.players[who].history.append(f"{event.actor or 'Среда'}: {event.description}")
         if event.actor and event.event_id.startswith("SAY-"):
             self.stage.speech(event.actor, event.description)
+        elif is_deed(event):
+            self.stage.note(f"{event.actor} {event.description}")
 
     def _tools(self, who: str) -> dict[str, Tool]:
         player = self.players[who]
 
         def speak(text: str) -> str:
             self.space.say(who, text)
+            return ""
+
+        def deed(act: Callable[..., object]) -> Callable[..., str]:
+            def perform(**args: str) -> str:
+                act(who, **args)
+                return "Готово, это увидели все."
+
+            return perform
+
+        def leave(farewell: str) -> str:
+            self.space.say(who, farewell)
+            self.gone.add(who)
             return ""
 
         available = (
@@ -78,6 +96,14 @@ class Game:
                  {"text": "Заметка"}, player.remember),
             Tool("recall", "Найти до пяти последних личных заметок по подстроке.",
                  {"query": "Фрагмент текста"}, player.recall),
+            Tool("leave", "Попрощаться и навсегда покинуть Нулевое пространство. Ничьё согласие не нужно.",
+                 {"farewell": "Последняя реплика"}, leave),
+            Tool("create_object", "Материализовать в сцене свой предмет. Его увидят все.",
+                 {"name": "Имя предмета", "look": "Как он выглядит"}, deed(self.matter.create)),
+            Tool("change_object", "Изменить вид предмета, который есть в сцене.",
+                 {"name": "Имя предмета", "look": "Новый вид"}, deed(self.matter.change)),
+            Tool("dissolve_object", "Убрать из сцены предмет, созданный тобой.",
+                 {"name": "Имя предмета"}, deed(self.matter.dissolve)),
             *player.character.tools(), *self.story.tools(who),
         )
         tools = {tool.name: tool for tool in available}
@@ -91,18 +117,22 @@ class Game:
                 f"\n{self.story.premise}")
         for remaining in range(self.max_calls, 0, -1):
             tools = self._tools(who)
+            things = "; ".join(f"«{thing_name(o.object_id)}»: {o.state}" for o in self.matter.look_around(who))
             name, args = await player.brain.choose(
-                f"{role}\nОсталось вызовов в этом ходу: {remaining}.",
+                f"{role}\nПредметы в сцене: {things or 'нет'}.\nОсталось вызовов в этом ходу: {remaining}.",
                 tuple(player.history), [t.schema() for t in tools.values()],
             )
             if name not in tools:
                 raise ModelError(f"{who} выбрал недоступное действие")
             try:
                 result = tools[name].call(args)
-            except ValueError as exc:
+            except (ValueError, NullSpaceError) as exc:
                 player.history.append(f"Ошибка {name}: {exc}")
                 continue
-            if name in ("speak", "silence"):
+            if name == "leave":
+                await self.world.coordinator.leave(self.space.ref, who)
+                self.stage.note(f"{who} покидает пространство по собственному решению.")
+            if name in ("speak", "silence", "leave"):
                 return
             player.history.append(f"Личное действие {name} {args}: {result}")
         self.stage.log("WARN", f"{who} исчерпал запросы на ход.")
@@ -116,12 +146,17 @@ class Game:
         try:
             for _ in range(rounds):
                 for who in self.story.cast:
+                    if who in self.gone:
+                        continue
                     await self.turn(who)
                     outcome = self.story.outcome()
                     if outcome is not None:
                         self.space.inject(outcome)
                         self.stage.note(outcome)
                         return outcome
+                if not self.space.members:
+                    self.stage.note("Все участники ушли сами. Развязка остаётся открытой.")
+                    return None
             self.stage.note("Раунды закончились. Развязка остаётся открытой.")
             return None
         finally:

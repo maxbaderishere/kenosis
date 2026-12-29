@@ -5,8 +5,8 @@ from __future__ import annotations
 from kenosis.errors import NoSemanticLink
 from kenosis.learning.neural import NervousSystem, NeuralInterface, map_nerve
 from kenosis.learning.sensorium import learned_sensoria
-from kenosis.scenarios.protocol import COLD, ocean
-from kenosis.scenarios.registry import scenario
+from fixtures.scenarios.protocol import COLD, ocean
+from fixtures.scenarios.registry import scenario
 from kenosis.stage import Stage
 from kenosis.world import World
 

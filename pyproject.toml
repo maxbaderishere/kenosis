@@ -19,7 +19,7 @@ kenosis = "kenosis.cli:main"
 include = ["kenosis*"]
 
 [tool.setuptools.package-data]
-kenosis = ["data/*.json", "data/*.md"]
+kenosis = ["data/*.json", "data/*.md", "ui/*.tcss"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

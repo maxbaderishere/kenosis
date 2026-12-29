@@ -1,0 +1,108 @@
+/* Графит и один сигнальный цвет. Зелёный, жёлтый и красный заняты состояниями мира. */
+$ground: #14181c;
+$plate: #1b2126;
+$well: #232b32;
+$line: #37424c;
+$ink: #d5dce2;
+$quiet: #8b98a5;
+$signal: #d9893b;
+$danger: #e5776f;
+
+Screen { background: $ground; color: $ink; }
+Footer { background: $plate; }
+* { scrollbar-background: $plate; scrollbar-background-hover: $plate; scrollbar-color: $line;
+    scrollbar-color-hover: $quiet; scrollbar-color-active: $signal; scrollbar-size-vertical: 1; }
+
+.panel { border: round $line; border-title-color: $quiet; padding: 0 1; height: auto; }
+.panel:focus-within { border: round $signal; border-title-color: $signal; }
+.hint { color: $quiet; }
+
+Button { background: $well; color: $ink; min-width: 6; padding: 0 1; }
+Button:hover, Button:focus { background: $signal; color: $ground; text-style: none; }
+Button.final { color: $danger; }
+Button.final:hover, Button.final:focus { background: $danger; color: $ground; }
+Input, TextArea { background: $well; }
+Input:focus, TextArea:focus { background: #2c363f; }
+SelectCurrent { background: $well; }
+OptionList { background: transparent; border: none; padding: 0; }
+OptionList:focus { border: none; }
+OptionList > .option-list--option { padding: 0 1; }
+OptionList > .option-list--option-highlighted { background: $well; }
+OptionList:focus > .option-list--option-highlighted { background: #57401f; color: $ink; }
+.actions { height: 1; margin: 1 0 0 0; }
+.actions Button { margin: 0 1 0 0; }
+
+#top { height: 1; background: $plate; margin: 0 0 1 0; }
+#title { text-style: bold; color: $signal; padding: 0 2 0 1; }
+#top Button { background: $plate; color: $quiet; padding: 0 2; }
+#top Button.current { background: $well; color: $ink; text-style: bold; }
+#top Button:hover, #top Button:focus { background: $signal; color: $ground; }
+#status { width: 1fr; text-align: right; padding: 0 1; color: $quiet; }
+#main { height: 1fr; }
+
+/* Симуляция */
+#feeds { width: 1fr; height: 1fr; }
+#dialogue { height: 2fr; }
+#journal { height: 1fr; }
+#feed, #talk { height: 1fr; background: $ground; }
+#entry { height: 3; }
+#line { width: 1fr; background: $ground; border: round $line; }
+#line:focus { background: $ground; border: round $signal; }
+#open-commands { height: 3; border: round $line; background: $ground; padding: 0 1; }
+#open-commands:hover, #open-commands:focus { border: round $signal; background: $ground; color: $signal; }
+
+#board { width: 56; background: $plate; }
+Screen.-narrow #run { layout: vertical; }
+Screen.-narrow #feeds { width: 100%; height: 3fr; }
+Screen.-narrow #board { width: 100%; height: 2fr; }
+#gauges, #scene { height: auto; }
+#stability { height: auto; min-height: 5; }
+#percent { width: 11; text-align: center; margin: 0 1 0 0; }
+#gauge-stability { width: 1fr; }
+#newcomer { width: 1fr; margin: 0 1 0 0; }
+#environment { height: 4; }
+#things { height: auto; max-height: 8; margin: 0 0 1 0; }
+#thing-name { margin: 0 0 1 0; }
+
+/* Сценарии */
+#library { width: 30; height: 1fr; background: $plate; padding: 0 1; }
+#library .hint { margin: 0 0 1 0; }
+#plans { height: 1fr; text-wrap: nowrap; text-overflow: ellipsis; }
+#plan-new { width: 100%; margin: 1 0 0 0; }
+Screen.-narrow #library { width: 22; }
+#workshop { width: 1fr; height: 1fr; }
+#plan-bar { height: 1; margin: 0 1 1 1; }
+#plan-bar Label { color: $quiet; margin: 0 1 0 0; }
+#voices { width: 1fr; }
+#plan-bar Button { margin: 0 0 0 1; }
+#plan-run { background: $signal; color: $ground; text-style: bold; }
+#plan-run:hover, #plan-run:focus { background: $ink; }
+#plan-confirm { height: 1; margin: 0 1 1 1; display: none; }
+#plan-confirm Button { margin: 0 0 0 1; }
+#plan-message { padding: 0 1; margin: 0 1 1 1; background: $well; height: auto; display: none; }
+#plan-message.wrong { color: $danger; }
+#plan-grid { height: auto; }
+.plan-column { width: 1fr; height: auto; }
+Screen.-narrow #plan-grid { layout: vertical; }
+Screen.-narrow .plan-column { width: 100%; }
+.field { height: auto; margin: 0 0 1 0; }
+.field Label { width: 20; color: $quiet; }
+.field Input, .field Select { width: 1fr; }
+#plan-scene Label { color: $quiet; }
+#plan-title { margin: 0 0 1 0; }
+#plan-ark { background: transparent; width: 1fr; }
+#plan-premise { height: 6; }
+.rows .body { height: auto; }
+.row { height: 1; margin: 0 0 1 0; }
+.row Input { margin: 0 1 0 0; }
+.drop { width: 5; min-width: 5; }
+
+/* Поверх окна */
+CommandMenu, Glossary { align: center middle; background: $ground 60%; }
+.dialog { width: 78; max-width: 96%; height: auto; max-height: 90%; background: $plate;
+          border: round $signal; border-title-color: $signal; padding: 1; }
+#commands { height: auto; max-height: 24; }
+.dialog .hint { margin: 1 0 0 1; }
+Glossary .dialog { height: 80%; }
+#term { margin: 0 0 1 0; }
+#found { height: auto; }
