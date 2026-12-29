@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
-from kenosis.llm import ChatModel, ModelError
+from kenosis.llm import CallError, ChatModel
 
 VOICE = ChatModel("https://example.org/v1", "voice", "private")
 TOOLS = [
@@ -58,6 +58,6 @@ def test_silence_is_an_explicit_call(connection):
     [{"type": "other", "function": call()["function"]}],
 ])
 def test_invalid_call_is_an_error(connection, calls):
-    with pytest.raises(ModelError) as error:
+    with pytest.raises(CallError) as error:
         choose(connection, calls)
     assert "private" not in str(error.value)

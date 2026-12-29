@@ -1,12 +1,12 @@
 import asyncio
 import json
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
 from kenosis.llm import ChatModel, Model, ModelError, null_space_rules
 from kenosis.cli import main
-from kenosis.observe.casting import Voices
+from kenosis.observe.casting import Voices, voiced_by
 from kenosis.observe.launch import observe_session
 from kenosis.observe.pace import Pace
 from kenosis.observe.session import Observation
@@ -128,6 +128,55 @@ def test_both_models_get_rules_and_only_their_own_events(tmp_path, monkeypatch):
         assert "Telemetry" not in user["content"]
 
 
-def test_no_plaintext_credentials() -> None:
+@pytest.mark.parametrize("url", [
+    "http://example.org", "http://localhost.example.org/v1", "http://127.0.0.1.example.org/v1",
+    "http://localhost@example.org/v1", "http://192.168.0.5:8080/v1", "http://127.0.0.2/v1", "ftp://localhost/v1",
+])  # fmt: skip
+def test_no_plaintext_credentials(url: str) -> None:
     with pytest.raises(ValueError):
-        ChatModel("http://example.org", "test", "private")
+        ChatModel(url, "test", "private")
+
+
+def test_only_a_local_server_works_without_a_key():
+    with pytest.raises(ValueError, match="ключ"):
+        ChatModel("https://example.org/v1", "test")
+    config = {"GROQ_API_KEY": "private", "KENOSIS_A_URL": "http://localhost:8080/v1"}
+    with pytest.raises(ValueError, match="KENOSIS_A_MODEL"):
+        remote("A", config)
+    voice = remote("A", config | {"KENOSIS_A_MODEL": "mine"})
+    assert voice == ChatModel("http://localhost:8080/v1", "mine")  # чужой ключ сюда не попадает
+    assert "на этом компьютере" in voiced_by(voice)
+
+
+@pytest.fixture
+def local_server():
+    """Сервер на этом компьютере. Соединение по HTTPS здесь было бы ошибкой."""
+    with patch("kenosis.llm.HTTPConnection") as http, patch("kenosis.llm.HTTPSConnection") as https:
+        http.return_value.getresponse.return_value.status = 200
+        http.return_value.getresponse.return_value.read.return_value = (
+            b'{"choices":[{"message":{"content":"ok"}}]}')
+        yield http
+        https.assert_not_called()
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1:8080", "[::1]:8080"])
+def test_local_server_gets_no_key_and_does_not_reason(local_server, host):
+    assert asyncio.run(ChatModel(f"http://{host}/v1", "mine").respond(("Я",))) == "ok"
+    assert local_server.call_args.args == (host,)
+    _, path, body, headers = local_server.return_value.request.call_args.args
+    assert path == "/v1/chat/completions" and "Authorization" not in headers
+    payload = json.loads(body)
+    assert payload["reasoning_effort"] == "none"
+    assert payload["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_local_server_that_cannot_stop_reasoning_is_asked_plainly(local_server):
+    connection = local_server.return_value
+    good = connection.getresponse.return_value
+    connection.getresponse.side_effect = [Mock(status=400), good]
+    assert asyncio.run(ChatModel("http://localhost/v1", "mine").respond(("Я",))) == "ok"
+    first, second = (json.loads(c.args[2]) for c in connection.request.call_args_list)
+    assert first.keys() - second.keys() == {"reasoning_effort", "chat_template_kwargs"}
+    connection.getresponse.side_effect = [Mock(status=400), Mock(status=400)]  # дело не в рассуждениях
+    with pytest.raises(ModelError, match="HTTP 400"):
+        asyncio.run(ChatModel("http://localhost/v1", "mine").respond(("Я",)))

@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import dataclass, field
 from functools import cache
-from http.client import HTTPException, HTTPSConnection
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from importlib.resources import files
 from typing import Protocol
 from urllib.parse import urlsplit
 
 from kenosis.language import Language, reminder, reply_rules
+from kenosis.local import GRAPHICS_CARD, on_this_computer
 
 DEEPSEEK = "deepseek/deepseek-v4.1-flash"
 GEMINI = "google/gemini-3.5-flash-lite"
@@ -43,6 +44,14 @@ class ModelError(RuntimeError):
         self.transient = transient
 
 
+class CallError(ModelError):
+    """Модель ответила, но разрешённого действия в ответе нет. Её можно спросить ещё раз."""
+
+    def __init__(self, model: str) -> None:
+        super().__init__(f"Модель {model} должна вызвать ровно один доступный инструмент",
+                         transient=True, code="INVALID CALL")
+
+
 _INSTRUCTIONS = (
     "You are the voice of one subject in a Null Space. The user message is a JSON array of strings."
     " The first string describes you, the rest are the events available to you, the latest one last."
@@ -61,6 +70,10 @@ _CHOOSE = (
     "хода вызови speak(text) с репликой от первого лица по-русски или silence() для молчания. "
     "Если хочешь уйти навсегда, вызови leave(farewell)."
 )
+
+# Первое поле понимает Ollama, второе — llama.cpp и vLLM. Лишнее сервер обычно пропускает.
+_NO_REASONING: dict[str, object] = {"reasoning_effort": "none",
+                                    "chat_template_kwargs": {"enable_thinking": False}}
 
 
 @cache
@@ -89,6 +102,11 @@ def voice_messages(history: tuple[str, ...], language: Language) -> list[dict[st
             {"role": "user", "content": voice_request(history, language)}]
 
 
+def choice_rules(persona: str) -> str:
+    """Постоянная часть запроса за действием: роль и порядок хода."""
+    return f"{persona}\n\n{_CHOOSE}"
+
+
 def spoken(content: object, model: str) -> str | None:
     """Реплика одной строкой. ``None``: модель решила промолчать."""
     if not isinstance(content, str) or not content.strip():
@@ -101,22 +119,28 @@ def spoken(content: object, model: str) -> str | None:
 class ChatModel:
     """Chat Completions по HTTPS. Например, base_url='https://api.groq.com/openai/v1'.
 
+    Серверу на этом компьютере хватает HTTP, и ключ ему не нужен: base_url='http://localhost:8080/v1'.
     Правила мира уходят в постоянной инструкции, а не в истории: окно событий их
     не вытесняет.
     """
 
     base_url: str
     model: str
-    api_key: str = field(repr=False)
+    api_key: str = field(default="", repr=False)
     language: Language = Language.RUSSIAN
 
     def __post_init__(self) -> None:
         url = urlsplit(self.base_url)
-        if (url.scheme != "https" or not url.hostname or url.username is not None
-                or url.query or url.fragment):
-            raise ValueError("Нужен базовый HTTPS URL без пароля и параметров")
-        if not self.model.strip() or not self.api_key.strip():
+        if (url.scheme not in (("http", "https") if self.local else ("https",)) or not url.hostname
+                or url.username is not None or url.query or url.fragment):
+            raise ValueError("Нужен базовый HTTPS URL без пароля и параметров, HTTP — только для localhost")
+        if not self.model.strip() or not (self.local or self.api_key.strip()):
             raise ValueError("Задайте модель и ключ API")
+
+    @property
+    def local(self) -> bool:
+        """Работает ли сервер на этом компьютере."""
+        return on_this_computer(self.base_url)
 
     async def respond(self, history: tuple[str, ...]) -> str | None:
         """Спросить модель в отдельном потоке, чтобы остальные голоса не ждали."""
@@ -131,11 +155,11 @@ class ChatModel:
                      tools: list[dict[str, object]]) -> tuple[str, dict[str, str]]:
         """Выбрать один разрешённый вызов с именованными строковыми аргументами."""
         message = await asyncio.to_thread(
-            self._completion, f"{persona}\n\n{_CHOOSE}", json.dumps(history, ensure_ascii=False), tools
+            self._completion, choice_rules(persona), json.dumps(history, ensure_ascii=False), tools
         )
         call = _parse_call(message.get("tool_calls"), tools)
         if call is None:
-            raise ModelError(f"Модель {self.model} должна вызвать ровно один доступный инструмент")
+            raise CallError(self.model)
         return call
 
     def _completion(self, system: str, user: str,
@@ -163,11 +187,25 @@ class ChatModel:
                 payload["parallel_tool_calls"] = False
         if router and self.model == "openrouter/free":
             payload["reasoning"] = {"enabled": False}
-        body = json.dumps(payload).encode()
-        headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json",
-                   "User-Agent": "kenosis/0.1"}
+        if not self.local:
+            return self._send(payload)
         try:
-            with closing(HTTPSConnection(url.netloc, timeout=60)) as conn:
+            return self._send(payload | _NO_REASONING)
+        except ModelError as error:
+            if error.code != "HTTP 400":
+                raise
+            return self._send(payload)  # сервер не знает этих полей
+
+    def _send(self, payload: dict[str, object]) -> dict[str, object]:
+        url = urlsplit(self.base_url)
+        body = json.dumps(payload).encode()
+        headers = {"Content-Type": "application/json", "User-Agent": "kenosis/0.1"}
+        if self.api_key.strip():
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        connect = HTTPSConnection if url.scheme == "https" else HTTPConnection
+        try:
+            with (GRAPHICS_CARD.patience() if self.local else nullcontext(60)) as timeout, \
+                    closing(connect(url.netloc, timeout=timeout)) as conn:
                 conn.request("POST", url.path.rstrip("/") + "/chat/completions", body, headers)
                 response = conn.getresponse()
                 if response.status != 200:
@@ -203,7 +241,13 @@ def _parse_call(calls: object, tools: list[dict[str, object]]) -> tuple[str, dic
         args = json.loads(raw) if isinstance(raw, str) else None
     except (KeyError, TypeError, ValueError, RecursionError):
         return None
-    if not isinstance(args, dict) or not all(isinstance(v, str) for v in args.values()):
+    return allowed_call(name, args, tools)
+
+
+def allowed_call(name: object, args: object,
+                 tools: list[dict[str, object]]) -> tuple[str, dict[str, str]] | None:
+    """Имя и аргументы, если такое действие сейчас есть и его схема соблюдена."""
+    if not isinstance(name, str) or not isinstance(args, dict) or not all(isinstance(v, str) for v in args.values()):
         return None
     for tool in tools:
         function = tool.get("function")
