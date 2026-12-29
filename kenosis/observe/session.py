@@ -13,6 +13,7 @@ from kenosis.monitor import Reading, ThingReading
 from kenosis.observe.bond import Bond
 from kenosis.observe.depth import MEANING, bench
 from kenosis.observe.feed import is_speech
+from kenosis.observe.ladder import Knowledge
 from kenosis.observe.names import NAMES, distinct, new_name
 from kenosis.observe.ocean import RENEWED, Ocean, Setting
 from kenosis.observe.pace import Pace, Rounds
@@ -25,6 +26,8 @@ from kenosis.world import World
 
 _ACCESS = {Access.OPEN: "открыт", Access.ISOLATED: "изолирован до проверки", Access.CLOSED: "закрыт"}
 
+OVER = "Ковчег вскрыт, поэтому эта симуляция заканчивается и продолжения у неё не будет"
+
 # Подготовить голос и органы чувств новичка: имя и, если назван, слот модели.
 Recruit = Callable[[str, str], Awaitable[tuple[Model, Sensorium]]]
 
@@ -34,7 +37,7 @@ class Observation:
 
     Голоса живут дольше океана. ``renew`` закрывает нынешний и вводит в следующий всех, кто не ушёл
     сам. ``admit`` впускает новичка, пока остальные говорят. ``part`` выводит всех, даже если сцена
-    уже закрыта.
+    уже закрыта. Вскрытый Ковчег завершает не океан, а весь сеанс (``over``).
 
     Оператор остаётся снаружи: он видит ленту и подаёт команды через ``Director``, но участником
     сцены не становится.
@@ -56,6 +59,8 @@ class Observation:
         self._pace = pace
         self._setting = setting
         self._memory: dict[str, Memory] = {}
+        self._knowledge: dict[str, Knowledge] = {}
+        self._gone = asyncio.Event()  # мир, где вскрыли Ковчег, закончился
         self._talks: list[asyncio.Task[bool]] = []
         self._listeners: list[asyncio.Task[None]] = []
         self._talking = False
@@ -91,6 +96,11 @@ class Observation:
     def bond(self) -> Bond:
         """Связь голосов в нынешнем океане."""
         return self.ocean.bond
+
+    @property
+    def over(self) -> bool:
+        """Вскрыт ли в этом сеансе Ковчег. До гибели мира ещё могут оставаться секунды."""
+        return self.ocean.opening.begun
 
     @property
     def can_admit(self) -> bool:
@@ -140,7 +150,10 @@ class Observation:
         try:
             done, _ = await asyncio.wait(self._talks, return_when=asyncio.FIRST_EXCEPTION)
             # Голоса, остановленные ведущим, сбоем модели не считаются.
-            return all([talk.result() for talk in done if not talk.cancelled()])
+            success = all([talk.result() for talk in done if not talk.cancelled()])
+            if self.over:  # запросы могли кончиться раньше, чем мир
+                await self._gone.wait()
+            return success
         finally:
             await self.finish()
 
@@ -171,11 +184,18 @@ class Observation:
 
     async def finish(self) -> None:
         """Завершить сеанс и показать, что остаётся в узле."""
+        if self.over:  # уход ведущего раскрытия не отменяет
+            self.world.supervisor.aletheia(self.space.ref)
         await self.part()
         self.show_report()
 
     async def renew(self) -> None:
-        """Открыть следующий океан и впустить всех, кто не ушёл сам."""
+        """Открыть следующий океан и впустить всех, кто не ушёл сам.
+
+        ``ValueError``: Ковчег вскрыт, следующего океана не будет.
+        """
+        if self.over:
+            raise ValueError(OVER)
         self.world.directory.close(self.space.ref)
         await self.part()
         self._open_ocean()
@@ -226,6 +246,7 @@ class Observation:
         self.world.subject(name, sensorium=self._sensoria.get(name), policy=partial(self._agreed, name))
         self.voices[name] = voice = Voice(name, model, self.stage, self._pace)
         self._memory[name] = voice.memory
+        self._knowledge[name] = voice.knowledge
 
     def _agreed(self, name: str, terms: Terms) -> bool:
         return self.bond.promised(name, terms)
@@ -238,8 +259,8 @@ class Observation:
         raise ModelError("у участников не осталось запросов", code="REQUEST LIMIT")
 
     def _open_ocean(self) -> None:
-        ocean = Ocean(self.world, self.stage, self._memory, ark=self._ark, changed=self.show_state,
-                      think=self._think_as_one, setting=self._setting)
+        ocean = Ocean(self.world, self.stage, self._memory, self._knowledge, ark=self._ark,
+                      changed=self.show_state, think=self._think_as_one, setting=self._setting)
         self.oceans.append(ocean)
         ocean.enter(*self.staying)
         if self._setting.premise:
@@ -262,6 +283,9 @@ class Observation:
             if space.integrity is Integrity.COLLAPSED:
                 self.ocean.log.note("Scene link lost / Cause UNKNOWN", "ERROR")
             self.show_state()
+            if self.over:
+                self._gone.set()
+                self.stage.note(f"{OVER}. Журналы остаются.")
 
     def _require_conversation(self) -> None:
         if self.space.access is not Access.OPEN:

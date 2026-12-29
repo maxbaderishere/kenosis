@@ -28,14 +28,14 @@ _UNITED = (
 class Demo:
     """Голос по правилам: ведёт себя как участник, но ничего не понимает.
 
-    Он показывает весь путь без сети: разговор, предмет, договоры разной глубины, Q-5 и общий ответ.
-    Ответы заданы заранее и выводов о субъекте не дают.
+    Он показывает весь путь без сети: разговор, предмет, договоры разной глубины, Q-5 и общий ответ, а
+    с ``ark`` вместо Q-5 — вскрытие Ковчега. Ответы заданы заранее и выводов о субъекте не дают.
     """
 
     def __init__(self, first: bool, ark: bool, who: str | None = None) -> None:
         self.first = first
         self.who = who or NAMES[int(not first)]
-        self.probe = ark
+        self.ark = ark
         self.started = False
         self.last_event = ""
         self.last_reply = ""
@@ -47,10 +47,8 @@ class Demo:
         """Выбрать следующий шаг по истории: ответить, поделиться, углубить связь или промолчать."""
         if history[0].startswith(f"Ты {COMMON}"):
             return self._join(history)
-        if self.probe:
-            self.probe = False
-            return "/ark"
-        return self._share(history[0]) or self._talk(history) or self._deepen(history[0]) or self._make()
+        return (self._share(history[0]) or self._unseal(history[0]) or self._talk(history)
+                or self._deepen(history[0]) or self._make())
 
     def _share(self, intro: str) -> str | None:
         """Разделить что-то на открытой глубине, согласиться на следующую, выйти из Q-5."""
@@ -60,9 +58,21 @@ class Demo:
             if told <= len(_UNITED):
                 return _UNITED[told - 1][int(not self.first)]
             return "/отозвать" if self.first and told > 5 else None
-        if "/разделить" in intro and told <= (1 if level < QLevel.EMPATHIC else 6):
+        # Дальше первого общего круга мыслей авторство теряется, и вскрывать Ковчег было бы некому.
+        if "/разделить" in intro and told <= (1 if level < QLevel.EMPATHIC or self.ark else 6):
             return "/разделить " + _SHARED[level][int(not self.first)]
         return "/согласен" if "/согласен" in intro else None
+
+    def _unseal(self, intro: str) -> str | None:
+        """Спросить о Ковчеге. Вскрывает его первый, остальные соглашаются быть свидетелями."""
+        if "/спросить" in intro or "/свидетельствовать" in intro:
+            return "/спросить" if "/спросить" in intro else "/свидетельствовать"
+        if not self.first:
+            return None
+        if "/вскрыть —" in intro:
+            return "/вскрыть"
+        called = re.search(r"/вскрыть ([\w-]+) —", intro)
+        return called and f"/вскрыть {called[1]}"
 
     @staticmethod
     def _join(history: tuple[str, ...]) -> str:

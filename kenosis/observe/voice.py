@@ -10,6 +10,7 @@ from kenosis.errors import Level
 from kenosis.llm import Model, ModelError
 from kenosis.monitor import MemberReading, VoiceState
 from kenosis.observe.depth import plain
+from kenosis.observe.ladder import Knowledge
 from kenosis.observe.ocean import Ocean
 from kenosis.observe.orders import LEAVE, parse
 from kenosis.observe.pace import Pace, Rounds
@@ -42,18 +43,18 @@ class Voice:
     ``listen`` и ``talk`` — две задачи одного голоса. Пока модель думает, он продолжает слышать
     остальных. Очереди между голосами нет.
 
-    Память, расход запросов и попытка /ark принадлежат голосу, а не океану, и переходят с ним в
+    Память, расход запросов и ступень знания принадлежат голосу, а не океану, и переходят с ним в
     следующий. Решение уйти окончательно до конца сеанса.
     """
 
     def __init__(self, who: str, model: Model, stage: Stage, pace: Pace) -> None:
         self.who = who
         self.memory = Memory()
+        self.knowledge = Knowledge()
         self.calls = 0
         self._model = model
         self._stage = stage
         self._pace = pace
-        self._tried_ark = False
         self._silences = 0  # подряд
         self._failures = 0  # подряд
         self._state = VoiceState.READY
@@ -141,11 +142,6 @@ class Voice:
 
     async def _act(self, ocean: Ocean, reply: str) -> None:
         """Исполнить команду голоса или произнести реплику."""
-        if ocean.ark and reply.strip() == "/ark":
-            if not self._tried_ark:
-                self._tried_ark = True
-                ocean.explain_ark(self.who)
-            return
         word, rest = parse(reply)
         if word in LEAVE:
             self._state = VoiceState.LEFT  # решение принято, отменить его остановкой беседы нельзя

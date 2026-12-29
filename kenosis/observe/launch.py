@@ -61,6 +61,9 @@ async def simulate(stage: Stage, plan: Plan, voices: Voices = Voices.LOCAL, *,
             stage.note(f"{name}: {voiced_by(voice)}.")
         stage.note("Модели работают через Ollama. Запросы бесплатны и без предела, события не уходят в сеть."
                    if free else _budget(models, pace.limit))
+    if ark and plan.ceiling < QLevel.EMPATHIC:
+        stage.note(f"Вскрыть Ковчег можно только на {QLevel.EMPATHIC}, а потолок сейчас Q-{plan.ceiling}."
+                   " Поднять его: /уровень Q-4.")
     stage.note("Готовлю органы чувств и LCP. Для новых имён это занимает несколько секунд.")
     sensoria = {name: await asyncio.to_thread(learned_sensorium, name) for name in cast}
 

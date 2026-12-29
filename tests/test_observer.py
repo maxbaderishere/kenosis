@@ -310,7 +310,7 @@ def test_rounds_cli_without_keyboard(tmp_path, capsys):
     path = PlanStore(tmp_path).save(Plan("Проверка", ark=True))
     assert main(["run", str(path), "--rounds", "1"]) == 0
     output = capsys.readouterr().out
-    assert output.count("непредставимое") == 2
+    assert "Вскрыть Ковчег можно только на Q-4" in output  # сценарий включил путь к Ковчегу
     assert "/выход" not in output
 
 
@@ -331,20 +331,3 @@ def test_rounds_cli_rejects_invalid_limits(count):
     with pytest.raises(SystemExit) as error:
         main(["observe", "Альфа", "Бета", "--rounds", count])
     assert error.value.code == 2
-
-
-def test_ark_is_unrepresentable_for_both():
-    async def check():
-        session = Observation(Stage(lambda _: None), (Demo(True, True), Demo(False, True)),
-                              ark=True, pace=Pace(0, 2))
-
-        async def ask():
-            while len(session.space.events) < 6:
-                await asyncio.sleep(0)
-            return None
-
-        await asyncio.wait_for(Director(session).run(ask), 2)
-        assert {e.actor for e in session.space.events if "непредставимое" in e.description} == set(NAMES)
-        assert not any("записи" in e.description for e in session.space.events)  # среда опыт не подсказывает
-
-    asyncio.run(check())

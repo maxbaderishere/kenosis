@@ -99,8 +99,9 @@ class PlanEditor(Horizontal):
                             yield Input(id="plan-limit", compact=True, restrict=r"[0-9]*", max_length=4,
                                         placeholder="По режиму голосов")
                             yield Label("Без предела", id="plan-no-limit")
-                        yield Checkbox("Разрешить объяснение Ковчега", id="plan-ark", compact=True,
-                                       tooltip="Каждый участник может один раз попытаться объяснить свой Ковчег")
+                        yield Checkbox("Путь к Ковчегу", id="plan-ark", compact=True,
+                                       tooltip="Участники могут узнать о Ковчеге и вскрыть его вдвоём на Q-4."
+                                               " Вскрытый Ковчег завершает симуляцию")
 
     async def on_mount(self) -> None:
         await self.open()

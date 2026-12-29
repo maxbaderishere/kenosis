@@ -58,13 +58,15 @@ def _parser() -> argparse.ArgumentParser:
     command("list", _list, "показать пользовательские сценарии из simulations")
     run = command("run", _observe, "открыть сценарий по имени из списка или пути к JSON")
     run.add_argument("plan", metavar="СЦЕНАРИЙ")
-    run.set_defaults(names=[], level=None)
+    run.set_defaults(names=[], level=None, ark=False)
     _voice_options(run)
     observe = command("observe", _observe, "задать состав участников или открыть свой JSON")
     observe.add_argument("names", nargs="*", metavar="ИМЯ", help="имена участников")
     observe.add_argument("--plan", metavar="ФАЙЛ", help="сценарий из конструктора")
     observe.add_argument("--level", type=int, choices=range(5), metavar="N",
                          help="потолок глубины связи Q-0…Q-4, по умолчанию 1")
+    observe.add_argument("--ark", action="store_true",
+                         help="путь к Ковчегу: вдвоём на Q-4 его можно вскрыть, и это завершит симуляцию")
     _voice_options(observe)
     command("lexicon", _lexicon, "словарь Плеромы").add_argument(
         "term", nargs="?", default="", help="часть имени, например tehom")
@@ -121,8 +123,8 @@ def _observe(args: argparse.Namespace, stage: Stage) -> int:
     from kenosis.observe.names import distinct
     from kenosis.observe.plan import Part, Plan, PlanStore
 
-    if args.plan is not None and (args.names or args.level is not None):
-        raise UsageError("Состав и --level задаёт сам сценарий, уберите их")
+    if args.plan is not None and (args.names or args.level is not None or args.ark):
+        raise UsageError("Состав, --level и --ark задаёт сам сценарий, уберите их")
     if args.ollama and (args.live or args.mix or args.sonnet or args.endless):
         raise UsageError("--ollama несовместим с --live, --mix, --sonnet и --endless")
     if args.model and not args.ollama:
@@ -146,7 +148,7 @@ def _observe(args: argparse.Namespace, stage: Stage) -> int:
             if not args.names:
                 raise UsageError("Укажите имена участников или --plan ФАЙЛ")
             plan = Plan(parts=tuple(Part(name) for name in distinct(args.names)),
-                        ceiling=1 if args.level is None else args.level)
+                        ceiling=1 if args.level is None else args.level, ark=args.ark)
         done = asyncio.run(simulate(stage, plan, voices, rounds=args.rounds, brains=args.brain,
                                     model=args.model, language=Language(args.language)))
     except ValueError as error:

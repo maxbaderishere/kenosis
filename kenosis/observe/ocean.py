@@ -7,15 +7,16 @@ from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
 
-from kenosis.errors import Level, NullSpaceError, SpaceError
+from kenosis.errors import Level, NullSpaceError, OntologicalIncompatibility, SpaceError
 from kenosis.matter import MAX_HELD, MAX_LOOK, PREFIX, Matter, is_deed, thing_name
 from kenosis.null_journal import NullJournal
 from kenosis.observe.bond import Bond
 from kenosis.observe.feed import is_speech, shown, told
+from kenosis.observe.ladder import Knowledge
 from kenosis.observe.names import ENVIRONMENT, OWN, SOMEONE
+from kenosis.observe.opening import Opening
 from kenosis.observe.orders import CHANGE, CREATE, DISSOLVE, LEAVE, named, parse
 from kenosis.observe.unity import Think
-from kenosis.parokhet import apophasis
 from kenosis.qualia.terms import QLevel
 from kenosis.space import Access, Integrity, Presence, SceneEvent
 from kenosis.stage import Stage
@@ -24,11 +25,6 @@ from kenosis.world import World
 SPACE_ID = "OBS/OCEAN"
 WATER, CALM, ICE = "water", "гладь", "лёд"
 RENEWED = "Открылся новый океан. Берег выглядит знакомо."
-ARK_TASK = (
-    "Исследуй, как отличить своё Я от копии памяти. Чтобы попытаться объяснить "
-    "свой Ковчег, можешь один раз вернуть ровно /ark. Обсуди результат с остальными."
-)
-SPEECH_ONLY = "Команды /ark в этой беседе нет."
 MARK = "[ОКЕАН]"  # как и у [QUALIA], подделать такую строку участник не может
 EXIT_GUIDE = (
     f"Ты вправе покинуть океан в любой момент, ничьё согласие не нужно: {LEAVE[0]} <прощальные слова>,"
@@ -54,13 +50,14 @@ class Ocean:
 
     Океан — это одно поколение сцены. После разрушения или по команде ведущего открывается
     следующий, с исходной обстановкой сценария, без прежних договоров и предметов участников. Память
-    голосов переходит вместе с ними.
+    голосов и то, что они узнали о Ковчеге, переходят вместе с ними.
     """
 
-    def __init__(self, world: World, stage: Stage, memory: Mapping[str, deque[str]], *,
-                 ark: bool, changed: Callable[[], None], think: Think,
-                 setting: Setting = Setting()) -> None:
-        self.ark = ark
+    def __init__(self, world: World, stage: Stage, memory: Mapping[str, deque[str]],
+                 knowledge: Mapping[str, Knowledge], *, ark: bool, changed: Callable[[], None],
+                 think: Think, setting: Setting = Setting()) -> None:
+        """``ark``: есть ли в этом сеансе путь к Ковчегу. Без него о Ковчеге не говорят вообще."""
+        self._changed = changed
         self._setting = setting
         self.premise = setting.premise
         self._memory = memory
@@ -81,7 +78,18 @@ class Ocean:
             CHANGE: lambda who, rest: self.matter.change(who, *named(rest)),
             DISSOLVE: lambda who, rest: self.matter.dissolve(who, named(rest)[0]),
         }
-        self.bond = Bond(world, self.space, memory, log=self.log, changed=changed, think=think)
+        self.bond = Bond(world, self.space, memory, log=self.log, changed=self._bond_changed, think=think,
+                         remembered=lambda who: self.opening.remembered(who))
+        self.opening = Opening(world, self.space, self.bond, knowledge, enabled=ark, tell=self._tell,
+                               show=stage.note)
+
+    def _bond_changed(self) -> None:
+        self.opening.review()
+        self._changed()
+
+    def _tell(self, who: str, text: str) -> None:
+        """Сказать участнику от лица мира. Репликой такую строку не подделать."""
+        self._memory[who].append(f"{MARK} {text}")
 
     def show_journal(self) -> None:
         """Показать карточку и начало ленты. Дальше строки появляются по мере событий."""
@@ -112,6 +120,7 @@ class Ocean:
         """Ввести участников в сцену вместе."""
         views = self._world.enter(self.space, *names)
         self.views += views
+        self.opening.review()  # при новичке прежняя подготовка не действует
         return views
 
     def set_environment(self, premise: str) -> None:
@@ -130,8 +139,8 @@ class Ocean:
         role = self._setting.roles.get(who, "")
         return " ".join(filter(None, (
             f"Ты {who}.", role, f"Текущее окружение: {self.premise or 'Белый океан'}",
-            f"Сейчас в сцене: {present}. У каждого свой Ковчег.",
-            ARK_TASK if self.ark else SPEECH_ONLY, self._matter_guide(who), self.bond.guide(who), EXIT_GUIDE,
+            f"Сейчас в сцене: {present}.", self._matter_guide(who), self.bond.guide(who),
+            self.opening.guide(who), EXIT_GUIDE,
         )))  # fmt: skip
 
     def _matter_guide(self, who: str) -> str:
@@ -150,13 +159,17 @@ class Ocean:
     async def act(self, who: str, reply: str) -> str:
         """Выполнить команду голоса. Вернуть то, что он при этом сказал вслух."""
         word, rest = parse(reply)
+        if self.opening.knows(word):
+            return await self.opening.handle(who, word, rest)
         deed = self._deeds.get(word)
         if deed is None:
             return await self.bond.handle(who, reply)
         try:
             deed(who, rest)
+        except OntologicalIncompatibility:  # почему именно, голос может ещё не знать
+            self._tell(who, "Не получилось: такое здесь непредставимо.")
         except NullSpaceError as refusal:  # в журнал его уже записала сцена
-            self._memory[who].append(f"{MARK} Не получилось: {str(refusal).replace(PREFIX, '')}.")
+            self._tell(who, f"Не получилось: {str(refusal).replace(PREFIX, '')}.")
         return ""
 
     async def depart(self, who: str, farewell: str) -> None:
@@ -182,8 +195,3 @@ class Ocean:
         """Произнести реплику. Если сцена её не приняла, причина будет в журнале."""
         with suppress(SpaceError):  # отказ уже записан в журнал
             self.space.say(who, text)
-
-    def explain_ark(self, who: str) -> None:
-        """Попытаться объяснить собственный Ковчег. Чужой голосу недоступен."""
-        result = apophasis(self._world.links[who].adapter.subject.ark.explain)
-        self.say(who, f"Пытаюсь объяснить свой Ковчег. Ответ Завесы — {result}.")

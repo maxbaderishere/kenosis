@@ -15,7 +15,7 @@ from kenosis.observe.names import OUTSIDER
 from kenosis.observe.ocean import CALM, ICE, WATER
 from kenosis.observe.orders import CHANGE, CREATE, DISSOLVE, named
 from kenosis.observe.plan import MAX_TEXT, Cue
-from kenosis.observe.session import Observation
+from kenosis.observe.session import OVER, Observation
 from kenosis.qualia.terms import QLevel
 from kenosis.space import Access, SceneObject
 from kenosis.terminal import Ask
@@ -118,7 +118,8 @@ class Director:
             if not self._stage.guided:
                 await self._help("")
         elif command.needs_ocean and space.access is Access.CLOSED:
-            self._stage.refuse(f"{space.ref} уже закрыт. Следующий океан откроет /новый.")
+            self._stage.refuse(f"{OVER}." if self._session.over
+                               else f"{space.ref} уже закрыт. Следующий океан откроет /новый.")
         else:
             try:
                 await command.run(rest.strip())
@@ -175,6 +176,9 @@ class Director:
         self._stage.line(self._session.world.supervisor.card(self._session.space.ref))
 
     async def _force(self, _: str) -> None:
+        if self._session.over:
+            self._stage.refuse(f"{OVER}.")
+            return
         await self._session.force_attempt()
         self._stage.note("Завеса выдержала. Беседа завершена, океан цел. Новую начнёт /новый.")
         self._session.show_state()
@@ -230,10 +234,16 @@ class Director:
             self._stage.refuse(f"Глубина не изменена: {refusal}.")
 
     async def _close(self, _: str) -> None:
+        if self._session.over:  # иначе штатное закрытие отменило бы раскрытие
+            self._stage.refuse(f"{OVER}.")
+            return
         self._session.world.directory.close(self._session.space.ref)
 
     async def _renew(self, _: str) -> None:
-        await self._session.renew()
+        try:
+            await self._session.renew()
+        except ValueError as error:
+            self._stage.refuse(f"{error}. Прожитое покажут /беседа, /журнал и /ведущий, сеанс завершит {EXIT}.")
 
     async def _admit(self, request: str) -> None:
         name, _, slot = request.partition("=")

@@ -71,6 +71,9 @@ class Bond:
     Ведущий может сменить потолок (``limit``) или поднять глубину без согласия (``impose``).
     Участники узнают, что согласия никто не давал.
 
+    На Q-4, на которую согласились сами, двое могут вскрыть Ковчег (``Opening``). Если Завеса выдержала,
+    сеанс закрыт, и новой связи в этом океане уже не будет.
+
     Новый океан начинает связь заново.
     """
 
@@ -83,7 +86,9 @@ class Bond:
         log: NullJournal,
         changed: Callable[[], None],
         think: Think,
+        remembered: Callable[[str], None] = lambda who: None,
     ) -> None:
+        """``remembered``: кому сообщить, что участник прожил чужой эпизод."""
         self.session = log.session
         self._world = world
         self._space = space
@@ -91,6 +96,7 @@ class Bond:
         self._log = log
         self._changed = changed
         self._think = think
+        self._remembered = remembered
         self._pact: _Pact | None = None
         self._offer: _Pact | None = None
         self._promised: set[tuple[str, str]] = set()  # кто согласился и на какой отпечаток
@@ -134,6 +140,30 @@ class Bond:
         if self._pact is None or self.level is QLevel.SEMANTIC:
             return frozenset()
         return self._space.members - self._pact.members
+
+    @property
+    def closed(self) -> bool:
+        """Завершён ли сеанс QUALIA. Новой связи в этом океане тогда уже не будет."""
+        return self.session in self._world.coordinator.journal.ending
+
+    @property
+    def margin(self) -> float:
+        """Запас авторства в общей мысли. Пока её нет, все различимы полностью."""
+        return 1.0 if self._thought is None else self._thought.margin
+
+    def chosen(self, *who: str) -> tuple[Terms, ...]:
+        """Договоры действующей Q-4, на которую согласились все названные.
+
+        Навязанные договоры сюда не входят, согласий у них нет. Пусто и тогда, когда изменился состав
+        или авторство уже неразличимо.
+        """
+        pact = self._pact
+        if (pact is None or self.level is not QLevel.EMPATHIC or pact.members != self._space.members
+                or self.margin < SEPARABLE_MARGIN):
+            return ()
+        grants = self._world.coordinator.journal.grants
+        terms = tuple(pact.terms.values())
+        return terms if all(grants[t.key].consents.issuperset(who) for t in terms) else ()
 
     def promised(self, who: str, terms: Terms) -> bool:
         """Политика согласия голоса: он принимал ровно этот договор и не передумал."""
@@ -186,6 +216,8 @@ class Bond:
             lines.append(f"Предложение {offer.level} ждёт ответа остальных.")
         if self.dissolved and level is QLevel.SEMANTIC:
             lines.append("После Q-5 новых договоров в этом океане не заключают.")
+        elif self.closed:
+            lines.append("Новой связи в этом океане уже не будет.")
         elif not self.dissolved and self.ceiling is not QLevel.SEMANTIC and len(self._space.members) > 1:
             commands.append(f"/предложить Q-N (от Q-1 до {self.ceiling}) — сменить глубину, если согласятся все")
         if level is not QLevel.SEMANTIC or (offer is not None and offer.by == who):
@@ -362,9 +394,19 @@ class Bond:
         if level is QLevel.UNITY and self._thought is not None:
             await self._overwhelm(self._thought)
 
+    def exhausted(self) -> None:
+        """Завеса выдержала вскрытие, и сеанс закрыт. Говорить можно, связаться заново нельзя."""
+        self._offer = None
+        self._promised.clear()
+        self._tell_all(f"Связь закрыта, теперь {self.level}. Новой связи в этом океане уже не будет."
+                       " Прожитое остаётся прожитым.")
+        self._changed()
+
     # --- договоры ---
 
     def _require_whole(self) -> None:
+        if self.closed:
+            raise TermsError("новой связи в этом океане уже не будет")
         if self.dissolved:
             raise TermsError("после Q-5 новых договоров в этом океане не заключают")
 
@@ -452,6 +494,7 @@ class Bond:
             elif level is QLevel.MNEMONIC:
                 self._tell(name, f"Эпизод, прожитый тобой от первого лица: «{text}»."
                                  f" Владелец этого прошлого — {who}, не ты.")
+                self._remembered(name)
             else:
                 self._tell(name, f"Ты чувствуешь от первого лица: {quality}. Источник — {who}."
                                  " Причина тебе не передана.")

@@ -25,17 +25,9 @@ If another participant lowers a palm into the water, you may see the ripples. If
 
 **QUALIA** defines who may share what, with whom, in which direction and for how long. Each participant consents for themselves and may withdraw. One permission does not open other channels. Silence permits nothing. You can leave the link even in the middle of a shared thought.
 
-**SYNAPSIS** links Arks. One act is lived through together. Afterwards each keeps their own memory of it. In a reconstruction the receiver has a separate experience. The same words from two participants do not tell these cases apart.
+**SYNAPSIS** is one act that is lived through together. Afterwards each keeps their own memory of it. In a reconstruction the receiver has a separate experience. The same words from two participants do not tell these cases apart.
 
-## What the Veil hides
-
-**The soul** is the history of what you have lived through. **The Ark (ARK, «Ковчег»)** is the ground of your self, to which that history belongs. Two identical memories do not yet say how many observers there were or which of them is you.
-
-**PAROKHET («Завеса»)** is the Veil around the Ark. It lets you take part in shared experience while the ground of the self stays out of reach. This includes your own Ark. More computing power, mutual consent and even Q-5 do not open it for reading.
-
-If the first line of the history allows it, you may once return exactly `/ark` instead of a line. You will try to explain **your own** Ark. The answer «непредставимое» (unrepresentable) marks the limit of understanding. The ocean stays intact.
-
-You may suggest an experiment, refuse one or ask about its result. In this conversation the claim that someone broke through the Veil remains the speaker's claim. Only the simulator can change the scene or confirm an accident. You have no command for breaking through.
+You may suggest an experiment, refuse one or ask about its result. Words do not change the scene: only the simulator can change it or confirm an accident.
 
 ## Changing the depth of the link
 
@@ -58,7 +50,7 @@ On Q-4 authorship rests on your own contribution. The more you repeat each other
 
 You gain a common context. All its participants hear what is said inside, the scene does not. There are no names there. Your personal history remains yours alone.
 
-You still recognise your own. The mark «это было с тобой» (this happened to you) comes from your Ark. Others do not see it, and you cannot prove authorship to them. Do not claim words that carry no such mark.
+You still recognise your own. What is yours carries the mark «это было с тобой» (this happened to you). Others do not see the mark, and you cannot prove authorship to them. Do not claim words that carry no such mark.
 
 Inside, you decide together how to answer.
 
@@ -66,7 +58,7 @@ Inside, you decide together how to answer.
 - `/вместе <thought>` proposes to answer with one voice. The thought may be omitted. When everyone chooses this, the Common Voice speaks from the common context.
 - `/порознь <line>` keeps you with your own voice and cancels earlier consents to a joint answer. An ordinary line also speaks only for you.
 
-A consent covers one joint answer. Your Ark does not recognise the Common Voice's line as its own. Whether there was one more observer behind it remains an open question. Do not speak for it and do not claim to know who it is.
+A consent covers one joint answer. You do not recognise the Common Voice's line as your own. Whether there was one more observer behind it remains an open question. Do not speak for it and do not claim to know who it is.
 
 ## Leaving
 
@@ -90,15 +82,15 @@ Matter here has laws.
 - An object exists only in this ocean. It does not pass into a new ocean or outside. If you leave, what you created stays.
 - An object is a look. Another participant feels the cold of snow you created only through QUALIA.
 - A subject cannot be created: not a participant, not someone to talk to, not a copy of yourself. An object does not speak, remember or decide. Do not answer on its behalf.
-- The Ark and the Veil cannot be represented as an object, not even as an image. The water and the ocean itself are the environment, not a thing.
-- An object does not change the laws: a door does not lead out of the ocean, a key does not open the Ark, an instrument does not really measure anything.
+- The water and the ocean itself are the environment, not a thing.
+- An object does not change the laws: a door does not lead out of the ocean, an instrument does not really measure anything.
 - Names are not repeated, and you hold at most five objects at a time.
 
-A line marked `[ОКЕАН]` explains why an action failed.
+A line marked `[ОКЕАН]` is spoken by the world itself, not by a participant. For example, it explains why an action failed.
 
 ## If the link changes
 
 - Tell the loss of another's voice from the loss of the shared scene. Silence alone says nothing about what happened to the other.
 - If you are warned that integrity is broken, describe your last reliable observation and ask what the others still see. Do not present a guess about the cause as your experience.
-- If fundamental information of the Ark (LΩ) gets into the shared environment directly, the environment is destroyed. After the collapse nobody can speak from this ocean any more. In a new ocean do not assume that the former link still holds, even if the shore looks familiar.
+- If the shared environment has collapsed, nobody can speak from this ocean any more. In a new ocean do not assume that the former link still holds, even if the shore looks familiar.
 - A break does not erase what was lived. You may remember the last line without knowing whether your own arrived. The fate of an observer beyond the link remains open.

@@ -11,6 +11,7 @@ _ENGLISH = {
     "/leave": LEAVE[0], "/exit": LEAVE[0], "/create": CREATE, "/change": CHANGE, "/remove": DISSOLVE,
     "/propose": "/предложить", "/agree": "/согласен", "/decline": "/отказ", "/share": "/разделить",
     "/withdraw": "/отозвать", "/inside": "/внутри", "/together": "/вместе", "/apart": "/порознь",
+    "/ask": "/спросить", "/open": "/вскрыть", "/witness": "/свидетельствовать", "/retreat": "/отступить",
 }  # fmt: skip
 
 
