@@ -17,7 +17,9 @@ from kenosis.observe.ladder import Knowledge
 from kenosis.observe.names import NAMES, distinct, new_name
 from kenosis.observe.ocean import RENEWED, Ocean, Setting
 from kenosis.observe.pace import Pace, Rounds
+from kenosis.observe.thought import Experience
 from kenosis.observe.voice import Memory, Voice
+from kenosis.personality import Core, Personality
 from kenosis.qualia.adapter import Sensorium
 from kenosis.qualia.terms import QLevel, Terms
 from kenosis.space import Access, Integrity, NullSpace, Presence
@@ -45,7 +47,7 @@ class Observation:
 
     def __init__(self, stage: Stage, models: Sequence[Model], *, names: Sequence[str] = NAMES,
                  sensoria: Mapping[str, Sensorium] | None = None, recruit: Recruit | None = None,
-                 ark: bool = False, pace: Pace = Pace(),
+                 personalities: Mapping[str, Personality] | None = None, ark: bool = False, pace: Pace = Pace(),
                  ceiling: QLevel = QLevel.SENSORY, setting: Setting = Setting()) -> None:
         cast = distinct(names)
         if not cast:
@@ -54,12 +56,14 @@ class Observation:
         self.voices: dict[str, Voice] = {}
         self.oceans: list[Ocean] = []
         self._sensoria = dict(sensoria or {})
+        self._personalities = dict(personalities or {})
         self._recruit = recruit
         self._ark = ark
         self._pace = pace
         self._setting = setting
         self._memory: dict[str, Memory] = {}
         self._knowledge: dict[str, Knowledge] = {}
+        self._experience: dict[str, Experience] = {}
         self._gone = asyncio.Event()  # мир, где вскрыли Ковчег, закончился
         self._talks: list[asyncio.Task[bool]] = []
         self._listeners: list[asyncio.Task[None]] = []
@@ -244,9 +248,11 @@ class Observation:
     def _embody(self, name: str, model: Model) -> None:
         """Подключить субъекта. За договор отвечает то, на что согласился сам голос."""
         self.world.subject(name, sensorium=self._sensoria.get(name), policy=partial(self._agreed, name))
-        self.voices[name] = voice = Voice(name, model, self.stage, self._pace)
+        personality = self._personalities.get(name) or Personality(Core(name, self._setting.roles.get(name, "")))
+        self.voices[name] = voice = Voice(name, model, self.stage, self._pace, personality)
         self._memory[name] = voice.memory
         self._knowledge[name] = voice.knowledge
+        self._experience[name] = voice.experience
 
     def _agreed(self, name: str, terms: Terms) -> bool:
         return self.bond.promised(name, terms)
@@ -259,8 +265,8 @@ class Observation:
         raise ModelError("у участников не осталось запросов", code="REQUEST LIMIT")
 
     def _open_ocean(self) -> None:
-        ocean = Ocean(self.world, self.stage, self._memory, self._knowledge, ark=self._ark,
-                      changed=self.show_state, think=self._think_as_one, setting=self._setting)
+        ocean = Ocean(self.world, self.stage, self._memory, self._knowledge, self._experience,
+                      ark=self._ark, changed=self.show_state, think=self._think_as_one, setting=self._setting)
         self.oceans.append(ocean)
         ocean.enter(*self.staying)
         if self._setting.premise:

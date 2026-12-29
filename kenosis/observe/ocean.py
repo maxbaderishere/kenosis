@@ -16,6 +16,7 @@ from kenosis.observe.ladder import Knowledge
 from kenosis.observe.names import ENVIRONMENT, OWN, SOMEONE
 from kenosis.observe.opening import Opening
 from kenosis.observe.orders import CHANGE, CREATE, DISSOLVE, LEAVE, named, parse
+from kenosis.observe.thought import Experience
 from kenosis.observe.unity import Think
 from kenosis.qualia.terms import QLevel
 from kenosis.space import Access, Integrity, Presence, SceneEvent
@@ -50,12 +51,12 @@ class Ocean:
 
     Океан — это одно поколение сцены. После разрушения или по команде ведущего открывается
     следующий, с исходной обстановкой сценария, без прежних договоров и предметов участников. Память
-    голосов и то, что они узнали о Ковчеге, переходят вместе с ними.
+    голосов, их личности, прожитые эпизоды и то, что они узнали о Ковчеге, переходят вместе с ними.
     """
 
     def __init__(self, world: World, stage: Stage, memory: Mapping[str, deque[str]],
-                 knowledge: Mapping[str, Knowledge], *, ark: bool, changed: Callable[[], None],
-                 think: Think, setting: Setting = Setting()) -> None:
+                 knowledge: Mapping[str, Knowledge], experience: Mapping[str, Experience], *, ark: bool,
+                 changed: Callable[[], None], think: Think, setting: Setting = Setting()) -> None:
         """``ark``: есть ли в этом сеансе путь к Ковчегу. Без него о Ковчеге не говорят вообще."""
         self._changed = changed
         self._setting = setting
@@ -78,8 +79,8 @@ class Ocean:
             CHANGE: lambda who, rest: self.matter.change(who, *named(rest)),
             DISSOLVE: lambda who, rest: self.matter.dissolve(who, named(rest)[0]),
         }
-        self.bond = Bond(world, self.space, memory, log=self.log, changed=self._bond_changed, think=think,
-                         remembered=lambda who: self.opening.remembered(who))
+        self.bond = Bond(world, self.space, memory, experience, log=self.log, changed=self._bond_changed,
+                         think=think, remembered=lambda who: self.opening.remembered(who))
         self.opening = Opening(world, self.space, self.bond, knowledge, enabled=ark, tell=self._tell,
                                show=stage.note)
 

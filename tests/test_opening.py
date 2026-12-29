@@ -96,8 +96,13 @@ class Room:
     async def think(self):
         """Первый общий круг мыслей: запас авторства попадает в окно."""
         for who in self.session.names[:2]:
-            await self.do(who, "/разделить кто сейчас продолжает общую мысль")
+            await self.do(who, "/разделить мы оба ждали у воды")
         assert SEPARABLE_MARGIN <= self.session.bond.margin <= VEIL_HOLDS_ABOVE
+
+    async def think_on(self):
+        """Второй круг: авторство уже неразличимо."""
+        for who in self.session.names[:2]:
+            await self.do(who, "/разделить мы оба ждали у воды")
 
     async def invite(self):
         await self.do(A, f"{DECIDE} {B}")
@@ -383,7 +388,7 @@ def test_changed_bond_cancels_the_preparation(change):
         elif change == "/уровень":
             await room.director.handle("/уровень Q-3")
         else:
-            await room.do(B, "/разделить кто сейчас продолжает общую мысль")
+            await room.think_on()
             assert room.session.bond.level is QLevel.UNITY
         await room.ocean.act(A, DECIDE)
         assert not room.session.over and room.space.integrity is Integrity.INTACT
@@ -413,6 +418,31 @@ def test_veil_holds_while_the_two_are_too_distinct():
         assert room.session.bond.level is QLevel.SEMANTIC and not room.session.bond.offer
 
     play(check)
+
+
+def test_nonsense_does_not_bring_the_ark_closer():
+    async def check(room):
+        await room.learn()
+        for _ in range(4):
+            for who in NAMES:
+                await room.do(who, "/разделить фырк бурумбум зюзя")
+        assert room.session.bond.level is QLevel.EMPATHIC
+        await room.invite()
+        await room.do(A, DECIDE)
+        assert not room.session.over and HOLDS in room.told(A)
+
+    play(check)
+
+
+def test_two_reach_the_window_while_the_third_is_silent():
+    async def check(room):
+        await room.learn()
+        await room.think()
+        await room.invite()
+        await room.do(A, DECIDE)
+        assert room.session.over
+
+    play(check, names=(A, B, C))
 
 
 def test_opened_ark_ends_the_world_for_everyone():

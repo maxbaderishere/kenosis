@@ -8,12 +8,13 @@ from kenosis.observe.names import COMMON, ENVIRONMENT, NAMES, OUTSIDER
 from kenosis.observe.ocean import RENEWED
 from kenosis.qualia.terms import QLevel
 
-# Чем делятся голоса по правилам: первый и остальные.
+# Чем делятся голоса по правилам: первый и остальные. На Q-4 они вспоминают эпизоды, прожитые вместе на Q-3:
+# без общего прошлого авторство не теряется.
 _SHARED = {
     QLevel.SENSORY: ("холод", "соль"),
     QLevel.AFFECTIVE: ("тревога", "радость"),
     QLevel.MNEMONIC: ("Я стоял у воды и ждал ответа", "Я нашёл на берегу чужой след"),
-    QLevel.EMPATHIC: ("кто сейчас продолжает общую мысль", "общую мысль сейчас продолжает кто"),
+    QLevel.EMPATHIC: ("мы стояли у воды и ждали ответа", "и нашли на берегу чужой след"),
 }
 
 

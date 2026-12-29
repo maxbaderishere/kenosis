@@ -23,8 +23,9 @@ from kenosis.observe.depth import (
 )
 from kenosis.observe.names import OWN, SOMEONE
 from kenosis.observe.orders import parse
-from kenosis.observe.thought import SharedThought
+from kenosis.observe.thought import Experience, SharedThought
 from kenosis.observe.unity import Think, Unity
+from kenosis.personality import Recollection
 from kenosis.qualia.incidents import Incident
 from kenosis.qualia.journal import ActRecord
 from kenosis.qualia.koinonia import SEPARABLE_MARGIN
@@ -82,17 +83,21 @@ class Bond:
         world: World,
         space: NullSpace,
         memory: Mapping[str, deque[str]],
+        experience: Mapping[str, Experience],
         *,
         log: NullJournal,
         changed: Callable[[], None],
         think: Think,
         remembered: Callable[[str], None] = lambda who: None,
     ) -> None:
-        """``remembered``: кому сообщить, что участник прожил чужой эпизод."""
+        """``experience``: из чего голоса строят общую мысль. ``remembered``: кому сообщить, что участник
+        прожил чужой эпизод.
+        """
         self.session = log.session
         self._world = world
         self._space = space
         self._memory = memory
+        self._experience = experience
         self._log = log
         self._changed = changed
         self._think = think
@@ -462,7 +467,8 @@ class Bond:
         previous, self._pact = self._pact, pact
         self._thought = None
         if pact.level is QLevel.EMPATHIC:
-            self._thought = SharedThought(pact.members, self._world.time)
+            self._thought = SharedThought(
+                {who: self._experience[who] for who in pact.members}, self._world.time)
         if previous is not None:
             await self._close(previous, min(previous.members), "другая глубина")
 
@@ -485,6 +491,8 @@ class Bond:
         lived = {w for w in record.act.participants if record.status_of(w) is ReceiptStatus.APPLIED}
         felt = {w: self._recognised(w, record.act.key) for w in sorted(lived)}
         for name, quality in felt.items():
+            if level is QLevel.MNEMONIC:
+                self._experience[name].live(Recollection(str(record.act.key), text))
             if level is QLevel.EMPATHIC:
                 # Акт мог начаться до Q-5, а закончиться после: автора тогда уже не назвать.
                 author = SOMEONE if self.dissolved else who
@@ -509,8 +517,8 @@ class Bond:
     # --- общая мысль ---
 
     async def _continue_thought(self, thought: SharedThought, who: str, text: str) -> None:
-        echo = await thought.extend(who, text)
-        self._log.note(f"Shared thought / Echo {echo:.0%} / Attribution margin {thought.margin:.3f}"
+        close = await thought.extend(who, text)
+        self._log.note(f"Shared thought / Closeness {close:.0%} / Attribution margin {thought.margin:.3f}"
                        f" / Threshold {SEPARABLE_MARGIN}")
         self._diagnose(thought)
 

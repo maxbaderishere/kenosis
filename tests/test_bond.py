@@ -16,6 +16,7 @@ from kenosis.observe.director import Director
 from kenosis.observe.names import NAMES
 from kenosis.observe.pace import Pace
 from kenosis.observe.session import Observation
+from kenosis.personality import Core, Personality, Recollection
 from kenosis.qualia.adapter import PlainSensorium
 from kenosis.qualia.journal import Consented, Imposed
 from kenosis.qualia.terms import QLevel
@@ -323,19 +324,70 @@ def test_journal_follows_unity_and_imposed_consent():
 # --- Q-5 ---
 
 
-def test_own_words_keep_authorship_and_echo_dissolves_it():
+def test_common_past_dissolves_authorship_and_similar_words_do_not():
     async def check(room):
+        await room.reach(3)
+        await room.do(A, "/разделить Я ждал у воды")
         await room.reach(4)
         for number in range(6):
             await room.do(A, f"/разделить берег{number} помнит{number} волны{number}")
-            await room.do(B, f"/разделить город{number} спит{number} тихо{number}")
+            await room.do(B, "/разделить кто продолжает общую мысль")
+            await room.do(A, "/разделить общую мысль продолжает кто")
         assert room.bond.level is QLevel.EMPATHIC
         for _ in range(6):
-            await room.do(A, "/разделить кто продолжает общую мысль")
-            await room.do(B, "/разделить общую мысль продолжает кто")
+            await room.do(A, "/разделить мы оба ждали у воды")
+            await room.do(B, "/разделить у воды ждали двое")
         assert room.bond.level is QLevel.UNITY
+        journal = room.session.ocean.log.render()
+        assert "Closeness 100%" in journal and "Closeness 0%" in journal and "ждал" not in journal
 
     play(check)
+
+
+def test_lived_episode_stays_common_in_the_next_ocean():
+    async def check(room):
+        await room.reach(3)
+        await room.do(A, "/разделить Я ждал у воды")
+        lived = {who: voice.experience.keys for who, voice in room.session.voices.items()}
+        assert lived[A] == lived[B] and len(lived[A]) == 1
+        await room.session.renew()
+        await room.reach(4)
+        before = room.bond.margin
+        for who in NAMES:
+            await room.do(who, "/разделить мы оба ждали у воды")
+        assert room.bond.margin < before and room.session.voices[A].experience.keys == lived[A]
+        await room.session.part()
+
+    play(check, pace=Pace(limit=0))
+
+
+def test_who_did_not_live_the_episode_does_not_share_it():
+    async def check(room):
+        await room.reach(3)
+        await room.do(A, "/разделить Я ждал у воды")
+        room.session._embody(C, Silent())
+        assert room.session.voices[C].experience.memories == ()
+
+    play(check)
+
+
+def test_personality_given_to_the_session_reaches_the_model_and_the_thought():
+    class Curious(Silent):
+        async def respond(self, history):
+            self.history = history
+
+    async def scene():
+        shore = Recollection("город/1", "Мы ждали ответа у воды")
+        people = {name: Personality(Core(name, "Хранитель"), {"love": 10}, (shore,)) for name in NAMES}
+        minds = [Curious(), Curious()]
+        session = Observation(Stage(lambda _: None), minds, ceiling=QLevel.EMPATHIC, personalities=people,
+                              pace=Pace(0, 1))
+        for who in NAMES:
+            assert session.voices[who].experience.personality is people[who]
+        assert await session.run_rounds()
+        assert minds[0].history[1:3] == ("Твои приоритеты: love 10.", "Ты помнишь: Мы ждали ответа у воды")
+
+    run_virtual(scene())
 
 
 @pytest.mark.parametrize("names", [NAMES, (A, B, C), ("А", "Б", "В", "Г", "Д")])

@@ -14,6 +14,8 @@ from kenosis.observe.ladder import Knowledge
 from kenosis.observe.ocean import Ocean
 from kenosis.observe.orders import LEAVE, parse
 from kenosis.observe.pace import Pace, Rounds
+from kenosis.observe.thought import Experience
+from kenosis.personality import Personality
 from kenosis.space import Presence
 from kenosis.stage import Stage
 
@@ -44,12 +46,13 @@ class Voice:
     остальных. Очереди между голосами нет. Промолчав, голос ждёт нового события и с прежней
     историей модель не спрашивает.
 
-    Память, расход запросов и ступень знания принадлежат голосу, а не океану, и переходят с ним в
-    следующий. Решение уйти окончательно до конца сеанса.
+    Память, личность, расход запросов и ступень знания принадлежат голосу, а не океану, и переходят с
+    ним в следующий. Решение уйти окончательно до конца сеанса.
     """
 
-    def __init__(self, who: str, model: Model, stage: Stage, pace: Pace) -> None:
+    def __init__(self, who: str, model: Model, stage: Stage, pace: Pace, personality: Personality) -> None:
         self.who = who
+        self.experience = Experience(personality)
         self.memory = Memory()
         self.knowledge = Knowledge()
         self.calls = 0
@@ -140,7 +143,8 @@ class Voice:
         self.calls += 1
         self._state = VoiceState.THINKING
         self.memory.news.clear()
-        return await self._model.respond((ocean.intro(self.who), *self.memory))
+        personality = self.experience.personality.lines()
+        return await self._model.respond((ocean.intro(self.who), *personality, *self.memory))
 
     async def _act(self, ocean: Ocean, reply: str) -> None:
         """Исполнить команду голоса или произнести реплику."""

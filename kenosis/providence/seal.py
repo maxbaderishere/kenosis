@@ -10,10 +10,10 @@ import json
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from importlib.resources import files
-from os.path import commonprefix
 from typing import NoReturn
 
 from kenosis.ark import SemanticAccessDenied
+from kenosis.words import same_word, words
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,15 +78,15 @@ class SealInventory:
         """Что она берегла, чтобы рассказать именно ему."""
         return tuple(e for e in self._entries.values() if e.addressee == addressee)
 
-    def about(self, words: str) -> SealEntry | None:
+    def about(self, description: str) -> SealEntry | None:
         """Найти воспоминание по словам в любой форме. Редкое слово весит больше частого."""
-        asked = _words(words)
+        asked = words(description)
         scores = dict.fromkeys(self._entries, 0.0)
         for word in asked:
             hits = [
                 seal_id
                 for seal_id, entry in self._entries.items()
-                if any(_same_word(word, other) for other in _words(f"{entry.title} {entry.note}"))
+                if any(same_word(word, other) for other in words(f"{entry.title} {entry.note}"))
             ]
             for seal_id in hits:
                 scores[seal_id] += 1 / len(hits)
@@ -96,13 +96,3 @@ class SealInventory:
     def binding(self, seal_id: str) -> NoReturn:
         """Прочесть саму связь события с «Я» нельзя."""
         raise SemanticAccessDenied(f"{seal_id}: связь с владельцем закрыта")
-
-
-def _words(text: str) -> set[str]:
-    plain = "".join(c if c.isalnum() else " " for c in text.lower().replace("ё", "е"))
-    return {word for word in plain.split() if len(word) >= 4}
-
-
-def _same_word(a: str, b: str) -> bool:
-    """Совпадает всё, кроме окончания: «китов» и «китах», «звёзды» и «звёзд»."""
-    return len(commonprefix([a, b])) >= max(3, min(len(a), len(b)) - 2)
