@@ -1,16 +1,19 @@
 import asyncio
 import json
+import threading
 from unittest.mock import patch
 
 import pytest
 
 from kenosis.cli import main
-from kenosis.llm import ModelError, null_space_rules
+from kenosis.llm import CallError, ModelError, null_space_rules
+from kenosis.local import TIMEOUT
 from kenosis.observe.casting import PACES, Casting, Voices, voiced_by
 from kenosis.observe.demo import Demo
 from kenosis.observe.launch import simulate
 from kenosis.observe.plan import Part, Plan
 from kenosis.ollama import CONTEXT, OLLAMA_MODELS, OllamaModel, installed
+from kenosis.roles import Tool
 from kenosis.stage import Stage
 
 
@@ -155,3 +158,59 @@ def test_wrong_options_are_reported(args):
     with pytest.raises(SystemExit) as error:
         main(["observe", "А", *args])
     assert error.value.code == 2
+
+
+TOOLS = [Tool("speak", "Произнести реплику.", {"text": "Реплика"}, str).schema(),
+         Tool("silence", "Молчать.", {}, str).schema()]
+
+
+def chosen(content, **message):
+    http = answer(body=json.dumps({"message": {"content": content, **message}}).encode())
+    return http, lambda: asyncio.run(OllamaModel("voice").choose("Ты Альфа.", ("Бета: Привет!",), TOOLS))
+
+
+def test_choice_is_held_to_the_tools_by_the_schema():
+    """Обязательный вызов функции Ollama не поддерживает и молча отвечает текстом."""
+    http, choose = chosen('{"name": "speak", "arguments": {"text": "Вижу"}}')
+    assert choose() == ("speak", {"text": "Вижу"})
+    payload = json.loads(http.return_value.request.call_args.args[2])
+    assert payload["think"] is False and "tools" not in payload
+    speak, silence = payload["format"]["anyOf"]
+    assert speak["properties"]["name"] == {"const": "speak"} and speak["required"] == ["name", "arguments"]
+    assert speak["properties"]["arguments"] == TOOLS[0]["function"]["parameters"]
+    assert silence["properties"]["name"] == {"const": "silence"}
+    system, user = payload["messages"]
+    assert "Ты Альфа." in system["content"] and "Произнести реплику." in system["content"]
+    assert json.loads(user["content"]) == ["Бета: Привет!"]
+
+
+@pytest.mark.parametrize("content", [
+    "", "Просто текст private", "[]", "{}", '{"name": "speak", "arguments": {"text": "обор', None,
+    '{"name": "speak", "arguments": {}}', '{"name": "speak", "arguments": {"text": 2}}',
+    '{"name": "private", "arguments": {}}', '{"name": ["speak"], "arguments": {}}',
+])  # fmt: skip
+def test_invalid_choice_can_be_repeated(content):
+    _, choose = chosen(content)
+    with pytest.raises(CallError) as error:
+        choose()
+    assert "private" not in str(error.value)
+
+
+def test_a_queue_for_one_graphics_card_does_not_eat_the_timeout():
+    """Все запросы уходят сразу, а терпения у каждого хватает на тех, кто пришёл раньше."""
+    together = threading.Barrier(3, timeout=5)  # разомкнётся, только если ждут все трое
+    http = answer(body=json.dumps({"message": {"content": "Да"}}).encode())
+    response = http.return_value.getresponse.return_value
+    http.return_value.getresponse.side_effect = lambda: (together.wait(), response)[1]
+
+    async def ask(voices):
+        await asyncio.gather(*(OllamaModel("voice").respond(("Я",)) for _ in range(voices)))
+
+    asyncio.run(ask(3))
+    assert sorted(c.kwargs["timeout"] for c in http.call_args_list) == [TIMEOUT, 2 * TIMEOUT, 3 * TIMEOUT]
+    http.reset_mock()
+    http.return_value.getresponse.side_effect = TimeoutError
+    for _ in range(2):  # неудача тоже освобождает место
+        with pytest.raises(ModelError, match=f"{TIMEOUT} секунд"):
+            asyncio.run(ask(1))
+    assert [c.kwargs["timeout"] for c in http.call_args_list] == [TIMEOUT] * 2

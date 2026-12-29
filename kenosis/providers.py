@@ -9,6 +9,7 @@ from dotenv import dotenv_values
 
 from kenosis.language import Language
 from kenosis.llm import DEEPSEEK, GEMINI, GPT, ChatModel
+from kenosis.local import on_this_computer
 
 _ROUTER = "https://openrouter.ai/api/v1"
 MIX_SLOTS = ("DEEPSEEK", "GEMINI", "GPT")
@@ -31,14 +32,17 @@ def configuration() -> dict[str, str]:
 
 
 def remote(slot: str, config: Mapping[str, str], language: Language = Language.RUSSIAN) -> ChatModel:
-    """Модель из слота. Свой адрес требует и своей модели, и своего ключа."""
+    """Модель из слота. Свой адрес требует и своей модели, и своего ключа.
+
+    Серверу на этом компьютере ключ не нужен.
+    """
     prefix = f"KENOSIS_{slot}_"
     base, default_model, variable = PROVIDERS[slot]
     url = config.get(prefix + "URL", base).strip().rstrip("/")
     model = config.get(prefix + "MODEL", default_model).strip()
     key = config.get(prefix + "KEY", "").strip()
     if url != base:
-        if not key or not config.get(prefix + "MODEL", "").strip():
+        if not config.get(prefix + "MODEL", "").strip() or not (key or on_this_computer(url)):
             raise ValueError(f"Для своего URL задайте {prefix}MODEL и {prefix}KEY")
     elif not key:
         key = config.get(variable, "").strip()

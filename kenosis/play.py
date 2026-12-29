@@ -7,7 +7,7 @@ from collections import deque
 from collections.abc import Callable, Mapping
 
 from kenosis.errors import NullSpaceError
-from kenosis.llm import ModelError
+from kenosis.llm import CallError
 from kenosis.matter import Matter, is_deed, thing_name
 from kenosis.personality import Meeting, Recollection
 from kenosis.providers import MIX_SLOTS, PROVIDERS, assigned, configuration, remote
@@ -137,19 +137,32 @@ class Game:
         return tools
 
     async def turn(self, who: str) -> None:
-        """Один ход: действия до реплики, молчания или ухода, но не больше ``max_calls``."""
+        """Один ход: действия до реплики, молчания или ухода, но не больше ``max_calls``.
+
+        Кривой вызов модель может повторить. Второй подряд считается молчанием.
+        """
         player = self.players[who]
         role = (f"Ты {who}. {player.character.persona}\nУчастники: {', '.join(self.story.cast)}."
                 f"\n{self.story.premise}")
+        malformed = False
         for remaining in range(self.max_calls, 0, -1):
             tools = self._tools(who)
             things = "; ".join(f"«{thing_name(o.object_id)}»: {o.state}" for o in self.matter.look_around(who))
-            name, args = await player.brain.choose(
-                f"{role}\nПредметы в сцене: {things or 'нет'}.\nОсталось вызовов в этом ходу: {remaining}.",
-                (*player.character.personality.lines(), *player.history), [t.schema() for t in tools.values()],
-            )
+            try:
+                name, args = await player.brain.choose(
+                    f"{role}\nПредметы в сцене: {things or 'нет'}.\nОсталось вызовов в этом ходу: {remaining}.",
+                    (*player.character.personality.lines(), *player.history), [t.schema() for t in tools.values()],
+                )
+            except CallError:
+                name, args = "", {}
             if name not in tools:
-                raise ModelError(f"{who} выбрал недоступное действие")
+                if malformed:
+                    self.stage.log("WARN", f"{who}: второй неверный вызов подряд, ход окончен молчанием.")
+                    return
+                malformed = True
+                player.history.append("Ошибка: нужен ровно один вызов доступного инструмента.")
+                continue
+            malformed = False
             try:
                 result = tools[name].call(args)
             except (ValueError, NullSpaceError) as exc:
