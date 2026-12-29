@@ -21,7 +21,8 @@ _STATUS["NOT AUTHORIZED"] = "93"
 _TOKEN = re.compile(r"\b(?:" + "|".join(_STATUS) + r"|[AGQ]-\d+|QX-\d+)\b")
 _EVENT = re.compile(r"^(\s*)(\+\d{2,}:\d\d\.\d{3}\s+)?\[(INFO|WARN|WARNING|ERROR|CRITICAL)\](.*)$")
 _FIELD = re.compile(r"^([A-Z][A-Z0-9 -]*?(?::|(?=  ))) {2,}(?=\S)")
-_TITLE = ("QUALIA SESSION / ", "QUALIA EVENTS / ", "NODE REPORT / ", "SUPERVISOR / ", "── ", "═══ ")
+_TITLE = ("QUALIA SESSION / ", "QUALIA EVENTS / ", "NODE REPORT / ", "SUPERVISOR / ", "NULL SPACE / ",
+          "── ", "═══ ")
 
 
 def _paint(text: str, style: str) -> str:

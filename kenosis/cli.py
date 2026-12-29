@@ -27,7 +27,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     run = commands.add_parser("run", parents=[colors], help="разыграть сценарии")
     run.add_argument("names", nargs="+", choices=[*SCENARIOS, "all"], metavar="имя|all")
     commands.add_parser("console", parents=[colors], help="войти в Белый океан Габриэлом")
-    observe = commands.add_parser("observe", parents=[colors], help="наблюдать за двумя субъектами извне")
+    observe = commands.add_parser("observe", parents=[colors], help="запустить Нулевое пространство и управлять им извне")
     observe.add_argument("--ark", action="store_true", help="сценарий «У Завесы»")
     observe.add_argument("--live", action="store_true", help="отправлять события в API вместо локальной демонстрации")
     observe.add_argument("--sonnet", action="store_true",

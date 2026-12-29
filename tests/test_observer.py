@@ -186,6 +186,108 @@ def test_operator_keeps_the_log_after_collapse():
     asyncio.run(check())
 
 
+def play_commands(*lines, voices=None, limit=1):
+    """Ввести команды ведущего. Вернуть сеанс и то, что напечатано после каждой из них."""
+    output, told = [], {}
+
+    async def check():
+        session = Observation(Stage(output.append), voices or (Scripted(), Scripted()),
+                              interval=0, limit=limit)
+        script, previous = iter(lines), None
+
+        async def ask():
+            nonlocal previous
+            await asyncio.sleep(0.005)  # голоса успевают ответить
+            if previous is not None:
+                told[previous] = "\n".join(output)
+            output.clear()
+            previous = next(script, None)
+            return previous
+
+        assert await asyncio.wait_for(session.run(ask), 5)
+        return session
+
+    return asyncio.run(check()), told
+
+
+def test_integrity_is_shown_from_the_start(capsys):
+    assert main(["observe", "--rounds", "1"]) == 0
+    assert "◈ OBS/OCEAN#1. Целостность: цела (INTACT)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("command", "integrity", "access", "seen"), [
+    ("/раскол", "DEGRADED", "ISOLATED", "DEGRADED"),
+    ("/телеметрия", "INTACT", "ISOLATED", "UNKNOWN"),
+    ("/попытка", "INTACT", "OPEN", "INTACT"),
+    ("/раскрытие", "COLLAPSED", "CLOSED", "UNKNOWN"),
+    ("/закрыть", "INTACT", "CLOSED", "INTACT"),
+])  # fmt: skip
+def test_director_command_shows_new_state(command, integrity, access, seen):
+    _, told = play_commands(command, "/статус")
+    line = next(x for x in told[command].splitlines() if "◈" in x)
+    assert f"({integrity})" in line and f"({access})" in line
+    assert line.endswith(f"Снаружи видно: {seen}.")
+    for label, value in {"ACCESS": access, "INTEGRITY": integrity, "OBSERVED INTEGRITY": seen}.items():
+        assert f"{label + ':':26}{value}" in told["/статус"]
+
+
+def test_split_ocean_is_reconciled_by_the_director():
+    session, told = play_commands("/раскол", "/сверить", "/сверить лёд")
+    assert "Назовите согласованное состояние" in told["/сверить"]
+    assert (session.space.access, session.space.integrity) == (Access.OPEN, Integrity.INTACT)
+
+
+def test_blind_reconciliation_waits_for_telemetry():
+    session, told = play_commands("/телеметрия", "/сверить")
+    assert "Без телеметрии" in told["/сверить"]
+    assert session.space.access is Access.ISOLATED
+
+
+def test_new_ocean_keeps_memory_and_request_budget():
+    class Remembering:
+        def __init__(self):
+            self.seen = []
+
+        async def respond(self, history):
+            self.seen.append(history)
+            return f"Реплика {len(self.seen)}"
+
+    voices = (Remembering(), Remembering())
+    session, told = play_commands("/раскрытие", "Снег", "/раскол", "/новый", "/ведущий",
+                                  voices=voices, limit=3)
+    assert "Событие не попало" in told["Снег"] and "/новый" in told["/раскол"]
+    assert session.space.ref.generation == 2 and session.space.integrity is Integrity.INTACT
+    assert "SUPERVISOR / OBS/OCEAN#1" in told["/ведущий"]  # журнал пережил сцену
+    for voice in voices:
+        assert len(voice.seen) == 3  # новый океан не добавляет запросов
+
+
+def test_events_of_the_old_ocean_are_remembered_in_the_new_one():
+    class Attentive:
+        async def respond(self, history):
+            self.history = history
+            return None
+
+    voices = (Attentive(), Attentive())
+    play_commands("Снег", "/раскрытие", "/новый", voices=voices, limit=50)
+    for voice in voices:
+        assert "Среда: Снег" in voice.history
+        assert "Среда: Открылся новый океан. Берег выглядит знакомо." in voice.history
+
+
+def test_voice_cannot_give_director_commands():
+    voices = (Scripted("/раскрытие", "/закрыть"), Scripted("/попытка"))
+    session, _ = play_commands("/статус", voices=voices, limit=3)
+    assert (session.space.access, session.space.integrity) == (Access.OPEN, Integrity.INTACT)
+    assert not session.world.supervisor.records(session.space.ref)
+    assert "/раскрытие" in [e.description for e in session.space.events]
+
+
+def test_unknown_command_lists_the_known_ones():
+    session, told = play_commands("/нет")
+    assert all(name in told["/нет"] for name in (*session._commands, "/выход"))
+
+
 def test_unexpected_failure_of_one_voice_is_not_swallowed():
     async def check():
         broken = AsyncMock()

@@ -111,6 +111,10 @@ class Supervisor:
             return None
         return space.integrity
 
+    def dark(self, ref: SpaceRef) -> bool:
+        """Пропала ли телеметрия этого экземпляра."""
+        return ref in self._dark
+
     def telemetry_lost(self, ref: SpaceRef) -> None:
         """Телеметрия пропала. Сцена изолируется до проверки, но разрушенной не объявляется."""
         space = self._require_known(ref)
@@ -162,6 +166,22 @@ class Supervisor:
         space.reopen()
         self._note(INFO, ref, "State reconciled / INTACT / Space OPEN")
         return True
+
+    def card(self, ref: SpaceRef) -> str:
+        """Карточка экземпляра для ведущего: что есть на самом деле и что видно снаружи."""
+        space = self._require_known(ref)
+        rows = {
+            "ACCESS": space.access,
+            "INTEGRITY": space.integrity,
+            "OBSERVED INTEGRITY": self.observed(ref) or "UNKNOWN",
+            "CONFLICTS": ", ".join(sorted(space.conflicts)).upper() or "NONE",
+            "PRESENT": ", ".join(sorted(space.members)) or "NONE",
+            "CONTEXT REVIEW": self._coordinator.review(ref),
+        }
+        return "\n".join([
+            f"NULL SPACE / {ref.space_id} / GENERATION {ref.generation}",
+            *(f"{label + ':':26}{value}" for label, value in rows.items()),
+        ])
 
     # --- внешний журнал ---
 
