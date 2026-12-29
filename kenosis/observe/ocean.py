@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 
-from kenosis.errors import SpaceError
+from kenosis.errors import Level, SpaceError
+from kenosis.null_journal import NullJournal
 from kenosis.observe.bond import SOMEONE, Bond
 from kenosis.observe.names import ENVIRONMENT
 from kenosis.parokhet import apophasis
 from kenosis.qualia.terms import QLevel
-from kenosis.space import Presence, SceneEvent
+from kenosis.space import Access, Integrity, Presence, SceneEvent
 from kenosis.stage import Stage
 from kenosis.world import World
 
@@ -44,9 +46,38 @@ class Ocean:
         self._world = world
         self._stage = stage
         self.space = world.directory.open(SPACE_ID)
-        self.space.on_event.subscribe(lambda event: stage.note(told(event)))
+        # Ведущий снаружи, поэтому журнал ничей: в нём вся телеметрия сеанса.
+        self.log = NullJournal(world, self.space, f"OBS-{self.space.ref.generation}", None)
+        self._logged: list[tuple[str, str]] = []  # последние записанные состояния
+        self.space.on_event.subscribe(self._converse)
         self.space.put(WATER, CALM)
-        self.bond = Bond(world, self.space, memory, report=stage.note, changed=changed)
+        self.bond = Bond(world, self.space, memory, log=self.log, changed=changed)
+
+    def show_journal(self) -> None:
+        """Показать карточку и начало ленты. Дальше строки появляются по мере событий."""
+        for line in (*self.log.card_lines(), "", *self.log.heading(), "", *self.log.events):
+            self._stage.line(line)
+        self.log.on_line.subscribe(self._stage.line)
+
+    def log_state(self) -> None:
+        """Записать то, что изменилось и видно по телеметрии. Правду о сцене знает ведущий."""
+        seen = self._world.supervisor.observed(self.space.ref)
+        level = (Level.CRITICAL if seen is Integrity.DEGRADED
+                 else Level.WARN if seen is None or self.space.access is Access.ISOLATED else "INFO")
+        depth = self.bond.level
+        state = [
+            (f"Space {self.space.access} / Observed integrity {seen or 'UNKNOWN'}", level),
+            (f"Protocol level / {depth} / {depth.name} / Ceiling {self.bond.ceiling}", "INFO"),
+        ]
+        for line in state:
+            if line not in self._logged:
+                self.log.note(*line)
+        self._logged = state
+
+    def _converse(self, event: SceneEvent) -> None:
+        """В беседу идут реплики и слова среды. Вход и выход видны в журнале."""
+        if is_speech(event) or event.actor is None:
+            self._stage.speech(event.actor or ENVIRONMENT, event.description)
 
     def enter(self, *names: str) -> list[Presence]:
         views = self._world.enter(self.space, *names)
@@ -66,10 +97,8 @@ class Ocean:
         return told(event)
 
     def say(self, who: str, text: str) -> None:
-        try:
+        with suppress(SpaceError):  # отказ уже записан в журнал
             self.space.say(who, text)
-        except SpaceError as refusal:
-            self._stage.log(refusal.level, f"{who}: реплика не прозвучала. {refusal}.")
 
     def explain_ark(self, who: str) -> None:
         """Попытаться объяснить собственный Ковчег. Чужой голосу недоступен."""

@@ -65,15 +65,15 @@ def test_dialogue_goes_on_until_the_director_leaves():
     voices = Talkative(), Talkative()
     output = live(voices, 600, "/статус")
     assert all(len(voice.times) > 500 for voice in voices)
-    assert "достигнут предел" not in output and "Запросов: Альфа 3" in output
+    assert "Request limit" not in output and "Запросов: Альфа 3" in output
 
 
 def test_temporary_failures_are_waited_out():
     down = ModelError("Нет связи", transient=True)
     voice = Talkative(at2=down, at3=down)
     output = live((voice, Talkative()), 120)
-    assert "Повтор через 5 с" in output and "Повтор через 10 с" in output
-    assert "Голос отключён" not in output and len(voice.times) > 40
+    assert "Retry in 5 s" in output and "Retry in 10 s" in output
+    assert "Voice disconnected" not in output and len(voice.times) > 40
 
 
 @pytest.mark.parametrize(("error", "pace"), [
@@ -83,7 +83,7 @@ def test_temporary_failures_are_waited_out():
 def test_voice_is_switched_off_when_waiting_is_pointless(error, pace):
     voice, other = Talkative(at2=error), Talkative()
     output = live((voice, other), 60, pace=pace)
-    assert len(voice.times) == 2 and "Голос отключён" in output
+    assert len(voice.times) == 2 and "Voice disconnected" in output
     assert len(other.times) >= 10
 
 

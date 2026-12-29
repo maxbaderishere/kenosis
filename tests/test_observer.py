@@ -52,7 +52,8 @@ def test_external_event_during_parallel_dialogue():
         assert not session.space.members
         assert "Альфа входит" in a.history[0] and "Альфа входит" not in b.history[0]
         assert {e.actor for e in session.space.events if e.description == "Вижу снег"} == set(NAMES)
-        assert any("3. Среда: Снег" in line for line in output)
+        assert "  Среда: Снег" in output  # беседа
+        assert any("[INFO]   EXTERNAL-3 / ENVIRONMENT" in line for line in output)  # журнал
 
     asyncio.run(check())
 
@@ -138,7 +139,7 @@ def test_director_stops_both_voices_without_hanging(event):
             await session.force_attempt()
         assert await asyncio.wait_for(running, 2)
         assert not session.space.members
-        lost = any("Связь со сценой потеряна" in line for line in output)
+        lost = any("Scene link lost" in line for line in output)
         assert lost == (event == "collapse")
         assert not any("ALETHEIA" in line or "FORCE_ATTEMPT" in line for line in output)
         spoken = [e for e in session.space.events if e.event_id.startswith("SAY")]
@@ -185,7 +186,7 @@ def test_operator_keeps_the_log_after_collapse():
 
         await asyncio.wait_for(Director(session).run(ask), 2)
         assert any("Событие не попало в сцену" in line for line in output)
-        assert any("1. Альфа входит" in line for line in output)
+        assert any("```text" in line and "ENTER-1 / АЛЬФА" in line for line in output)
 
     asyncio.run(check())
 
@@ -216,7 +217,7 @@ def play_commands(*lines, voices=None, limit=1):
 
 def test_integrity_is_shown_from_the_start(capsys):
     assert main(["observe", "--rounds", "1"]) == 0
-    assert "◈ OBS/OCEAN#1. Целостность: цела (INTACT)" in capsys.readouterr().out
+    assert "◈ OBS/OCEAN#1 / ACCESS OPEN / INTEGRITY INTACT" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(("command", "integrity", "access", "seen"), [
@@ -229,8 +230,7 @@ def test_integrity_is_shown_from_the_start(capsys):
 def test_director_command_shows_new_state(command, integrity, access, seen):
     _, told = play_commands(command, "/статус")
     line = next(x for x in told[command].splitlines() if "◈" in x)
-    assert f"({integrity})" in line and f"({access})" in line
-    assert line.endswith(f"Снаружи видно: {seen}.")
+    assert f"/ ACCESS {access} / INTEGRITY {integrity} / OBSERVED {seen} /" in line
     for label, value in {"ACCESS": access, "INTEGRITY": integrity, "OBSERVED INTEGRITY": seen}.items():
         assert f"{label + ':':26}{value}" in told["/статус"]
 

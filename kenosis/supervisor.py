@@ -41,9 +41,8 @@ class Record:
 
     def __str__(self) -> str:
         subject = " ".join(p for p in (self.act_id, self.message) if p)
-        return f"{stamp(self.at)} {f'[{self.level}]':<10} " + " / ".join(
-            p for p in (self.session_id, subject) if p
-        )
+        told = " / ".join(p for p in (self.session_id, subject) if p)
+        return f"{stamp(self.at)}   [{self.level}]   {told}"
 
 
 class Supervisor:
@@ -176,7 +175,7 @@ class Supervisor:
             "INTEGRITY": space.integrity,
             "OBSERVED INTEGRITY": self.observed(ref) or "UNKNOWN",
             "CONFLICTS": ", ".join(sorted(space.conflicts)).upper() or "NONE",
-            "PRESENT": ", ".join(sorted(space.members)) or "NONE",
+            "PRESENT": ", ".join(sorted(space.members)).upper() or "NONE",
             "CONTEXT REVIEW": self._coordinator.review(ref),
         }
         return "\n".join([
@@ -216,7 +215,7 @@ class Supervisor:
             case Received(key, receipt):
                 level = Level.WARN if receipt.status is ReceiptStatus.UNKNOWN else INFO
                 self._note(
-                    level, journal.acts[key].act.space, f"/ {receipt.by} / {receipt.status}", act=key
+                    level, journal.acts[key].act.space, f"/ {receipt.by.upper()} / {receipt.status}", act=key
                 )
             case SessionDraining(session_id, _):
                 space = journal.session(session_id)[0].terms.space

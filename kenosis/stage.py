@@ -11,10 +11,26 @@ from kenosis.qualia.journal import ActRecord
 
 
 class Stage:
-    """Куда рассказывать о происходящем. Тесты подставляют список вместо печати."""
+    """Куда рассказывать о происходящем. Тесты подставляют список вместо печати.
 
-    def __init__(self, write: Callable[[str], None] = print) -> None:
-        self._write = write
+    Беседа и всё остальное — разные ленты. Если место для вывода одно, их разделяет
+    пустая строка. ``speak`` печатает беседу, по умолчанию так же, как остальное.
+    """
+
+    def __init__(self, write: Callable[[str], None] = print,
+                 speak: Callable[[str], None] | None = None) -> None:
+        self._print = write
+        self._speak = speak or write
+        self._heard: bool | None = None  # была ли последняя строка репликой
+
+    def _write(self, text: str) -> None:
+        self._switch(speech=False)
+        self._print(text)
+
+    def _switch(self, *, speech: bool) -> None:
+        if self._heard is not None and self._heard != speech:
+            self._print("")
+        self._heard = speech
 
     def line(self, text: str) -> None:
         """Строка без отступа."""
@@ -35,6 +51,11 @@ class Stage:
     def status(self, text: str) -> None:
         """Состояние, которое важно видеть всегда. В обычном выводе это просто строка."""
         self.note(text)
+
+    def speech(self, who: str, text: str) -> None:
+        """Реплика живой беседы. С техническим журналом она не смешивается (§13.5)."""
+        self._switch(speech=True)
+        self._speak(f"  {who}: {text}")
 
     def offer(self, commands: Iterable[str]) -> None:
         """Подсказать команды текущего сеанса. Обычному выводу подсказки не нужны."""

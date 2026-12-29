@@ -287,6 +287,39 @@ def test_only_agreed_bond_survives_reconciliation(command, kept):
     play(check)
 
 
+def test_journal_shows_the_act_but_not_what_was_lived():
+    async def check(room):
+        await room.reach(3)
+        await room.do(A, "/разделить Я ждал у воды")
+        log = room.session.ocean.log
+        told = "\n".join(log.events)
+        assert "admitted / G-1 / REVISION 1 / MEMORY.EPISODE" in told
+        assert "/ БЕТА / APPLIED" in told and "RECEIPTS_COMPLETE" in told
+        assert "ждал" not in log.render() + "\n".join(room.output)
+        card = log.card()
+        for label, value in {
+            "GRANT": "G-1 + G-2 / REVISION 1", "SUBJECT A": "АЛЬФА", "MUTUAL CONSENT": "CONFIRMED",
+            "PROTOCOL LEVEL": "Q-3 / MNEMONIC", "ACT STATUS": "RECEIPTS_COMPLETE",
+        }.items():
+            assert f"{label + ':':26}{value}\n" in card
+
+    play(check)
+
+
+def test_journal_follows_unity_and_imposed_consent():
+    async def check(room):
+        await room.director.handle("/принудить Q-4")
+        card = room.session.ocean.log.card()
+        assert "NONE / IMPOSED" in card and "IDENTITY SEPARATION:      STABLE" in card
+        await room.director.handle("/принудить Q-5")
+        card, told = room.session.ocean.log.card(), "\n".join(room.session.ocean.log.events)
+        assert "Q-5 / UNITY" in card and "IDENTITY SEPARATION:      FAILED" in card
+        signs = ["Attribution DEGRADED", "Identity isolation FAILED", "QX-003", "Q-5 detected"]
+        assert [told.index(sign) for sign in signs] == sorted(told.index(sign) for sign in signs)
+
+    play(check)
+
+
 # --- Q-5 ---
 
 
@@ -384,4 +417,4 @@ def test_level_is_read_as_people_type_it():
 
 def test_cli_sets_the_ceiling(capsys):
     assert main(["observe", "--rounds", "1", "--level", "3"]) == 0
-    assert "Связь: Q-0, потолок Q-3." in capsys.readouterr().out
+    assert "LEVEL Q-0 / CEILING Q-3" in capsys.readouterr().out

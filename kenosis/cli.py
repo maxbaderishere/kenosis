@@ -35,7 +35,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     run: Run = args.run
     try:
-        return run(args, Stage(terminal_writer(getattr(args, "color", "auto"))))
+        return run(args, Stage(terminal_writer(getattr(args, "color", "auto")), print))
     except UsageError as error:
         parser.error(str(error))
 
@@ -67,18 +67,22 @@ def _parser() -> argparse.ArgumentParser:
 def _play_options(play: argparse.ArgumentParser) -> None:
     play.add_argument("story", choices=STORIES)
     play.add_argument("--live", action="store_true", help="подключить API моделей с инструментами")
-    play.add_argument("--brain", action="append", default=[], metavar="ИМЯ=A|B",
-                      help="слот модели для персонажа с --live, по умолчанию A")
-    play.add_argument("--rounds", type=int, choices=range(1, 11), default=2, metavar="N",
-                      help="предел раундов от 1 до 10, по умолчанию 2")
+    play.add_argument("--mix", action="store_true",
+                      help="с --live чередовать DeepSeek, Gemini и GPT через OpenRouter (платно, по умолчанию в council)")
+    play.add_argument("--brain", action="append", default=[], metavar="ИМЯ=СЛОТ",
+                      help="с --live назначить A, B, DEEPSEEK, GEMINI или GPT")
+    play.add_argument("--rounds", type=int, choices=range(1, 11), metavar="N",
+                      help="предел раундов от 1 до 10, по умолчанию 1 в council, 2 в shore")
 
 
 def _observe_options(observe: argparse.ArgumentParser) -> None:
     observe.add_argument("names", nargs="*", metavar="ИМЯ", help="состав, по умолчанию Альфа и Бета")
-    observe.add_argument("--brain", action="append", default=[], metavar="ИМЯ=A|B|LOCAL",
-                         help="с --live слот модели или LOCAL без запросов, по умолчанию A и B по очереди")
+    observe.add_argument("--brain", action="append", default=[], metavar="ИМЯ=СЛОТ",
+                         help="с --live назначить A, B, DEEPSEEK, GEMINI, GPT или LOCAL без запросов")
     observe.add_argument("--ark", action="store_true", help="сценарий «У Завесы»")
     observe.add_argument("--live", action="store_true", help="отправлять события в API вместо локальной демонстрации")
+    observe.add_argument("--mix", action="store_true",
+                         help="с --live чередовать DeepSeek, Gemini и GPT через OpenRouter (платно)")
     observe.add_argument("--sonnet", action="store_true",
                          help="с --live использовать платный Claude Sonnet 5.6 для всех голосов")
     observe.add_argument("--endless", action="store_true",
@@ -104,8 +108,13 @@ def _play(args: argparse.Namespace, stage: Stage) -> int:
     from kenosis.llm import ModelError
     from kenosis.play import play_session
 
+    if args.mix and not args.live:
+        raise UsageError("Для платного режима --mix нужен --live")
+    council = args.story == "council"
+    rounds = args.rounds or (1 if council else 2)
     try:
-        asyncio.run(play_session(STORIES[args.story](), stage, args.rounds, args.live, args.brain))
+        asyncio.run(play_session(STORIES[args.story](), stage, rounds, args.live, args.brain,
+                                 mix=council or args.mix))
     except ValueError as error:
         raise UsageError(str(error)) from error
     except ModelError as error:
@@ -138,10 +147,14 @@ def _observe(args: argparse.Namespace, stage: Stage) -> int:
     from kenosis.observe.names import NAMES
     from kenosis.qualia.terms import QLevel
 
+    if args.mix and (args.sonnet or args.endless):
+        raise UsageError("--mix несовместим с --sonnet и --endless")
+    if args.mix and not args.live:
+        raise UsageError("Для платного режима --mix нужен --live")
     if args.sonnet and not args.live:
         raise UsageError("Для платного режима --sonnet нужен --live")
     voices = (Voices.ENDLESS if args.endless else Voices.SONNET if args.sonnet
-              else Voices.LIVE if args.live else Voices.LOCAL)
+              else Voices.MIX if args.mix else Voices.LIVE if args.live else Voices.LOCAL)
     try:
         done = asyncio.run(observe_session(
             stage, voices, ark=args.ark, rounds=args.rounds, names=args.names or NAMES,

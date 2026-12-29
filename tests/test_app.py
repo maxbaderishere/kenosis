@@ -15,6 +15,10 @@ def feed(app):
     return "\n".join(line.text for line in app.query_one("#feed", RichLog).lines)
 
 
+def talk(app):
+    return "\n".join(line.text for line in app.query_one("#talk", RichLog).lines)
+
+
 def status(app):
     return str(app.query_one("#status", Static).render())
 
@@ -62,18 +66,44 @@ def test_menu_offers_every_scenario_and_waits_for_a_choice():
     use(play)
 
 
+def test_council_demo_and_live_stop(monkeypatch):
+    from kenosis.llm import ChatModel
+
+    async def play(app, pilot):
+        await choose(pilot, "sim-council")
+        await until(pilot, lambda: "Иду на свет" in " ".join(feed(app).split()))
+        assert "GABRIEL" in talk(app) and "METATRON" in talk(app)
+        started = asyncio.Event()
+
+        async def wait_for_api(*args):
+            started.set()
+            await asyncio.Future()
+
+        monkeypatch.setenv("OPEN_ROUTER_API", "test")
+        monkeypatch.setattr(ChatModel, "choose", wait_for_api)
+        app.query_one("#voices", Select).value = Voices.MIX
+        await pilot.pause()
+        await choose(pilot, "sim-council")
+        await until(pilot, started.is_set)
+        await pilot.press("f4")
+        await until(pilot, lambda: "Сеанс остановлен" in feed(app))
+        assert "всего до 15" in feed(app)
+
+    use(play)
+
+
 def test_ocean_is_controlled_from_the_window():
     async def play(app, pilot):
         await choose(pilot, "sim-ocean")
-        await until(pilot, lambda: "(INTACT)" in status(app))
+        await until(pilot, lambda: "INTEGRITY INTACT" in status(app))
         await enter(pilot, "/раскол")
-        await until(pilot, lambda: "(DEGRADED)" in status(app))
+        await until(pilot, lambda: "INTEGRITY DEGRADED" in status(app))
         await enter(pilot, "/сверить гладь")
-        await until(pilot, lambda: "(INTACT)" in status(app))
+        await until(pilot, lambda: "INTEGRITY INTACT" in status(app))
         await enter(pilot, "Снег")
-        await until(pilot, lambda: "Среда: Снег" in feed(app))
+        await until(pilot, lambda: "Среда: Снег" in talk(app))
         await enter(pilot, "/раскрытие")
-        await until(pilot, lambda: "(COLLAPSED)" in status(app))
+        await until(pilot, lambda: "INTEGRITY COLLAPSED" in status(app))
         await enter(pilot, "/новый")
         await until(pilot, lambda: "OBS/OCEAN#2" in status(app))
         await enter(pilot, "/выход")
@@ -84,13 +114,27 @@ def test_ocean_is_controlled_from_the_window():
     use(play)
 
 
+def test_journal_and_dialogue_are_kept_apart():
+    async def play(app, pilot):
+        await choose(pilot, "sim-ocean")
+        await until(pilot, lambda: "Бета: Я здесь" in talk(app) and "/ БЕТА" in feed(app))
+        assert app.query_one("#dialogue").display
+        assert "Я здесь" not in feed(app) and "PROTOCOL LEVEL:" in feed(app)
+        assert "[INFO]" not in talk(app) and "SAY-" not in talk(app)
+        await choose(pilot, "run-cogito")  # у сценария одна лента: порядок рассказа важен
+        await until(pilot, lambda: "All of them." in feed(app))
+        assert not app.query_one("#dialogue").display and not talk(app)
+
+    use(play)
+
+
 def test_speech_does_not_disturb_the_line_being_typed():
     async def play(app, pilot):
         await choose(pilot, "sim-ocean")
         line = app.query_one("#line", Input)
         await until(pilot, lambda: line.has_focus)
         await pilot.press(*"/рас")
-        await until(pilot, lambda: "Бета: Я здесь" in feed(app))
+        await until(pilot, lambda: "Бета: Я здесь" in talk(app))
         assert line.value == "/рас"
         await until(pilot, lambda: line._suggestion == "/раскрытие")
         await pilot.press("escape")  # меню открыто, сеанс продолжается
@@ -102,14 +146,14 @@ def test_speech_does_not_disturb_the_line_being_typed():
 def test_new_choice_ends_the_previous_session_first():
     async def play(app, pilot):
         await choose(pilot, "sim-ocean")
-        await until(pilot, lambda: "(INTACT)" in status(app))
+        await until(pilot, lambda: "INTEGRITY INTACT" in status(app))
         told = []
         tell = app.tell
         app.tell = lambda text: (told.append(text), tell(text))
         await choose(pilot, "run-cogito")
         await until(pilot, lambda: "Завершено" in status(app) and "All of them." in feed(app))
-        assert any("Бета выходит" in text for text in told)  # вышли сами, а не оборваны
-        assert "Бета выходит" not in feed(app)  # лента уже принадлежит сценарию
+        assert any("LEAVE-" in text for text in told)  # вышли сами, а не оборваны
+        assert "LEAVE-" not in feed(app)  # лента уже принадлежит сценарию
 
     use(play)
 
@@ -117,7 +161,7 @@ def test_new_choice_ends_the_previous_session_first():
 def test_only_the_last_of_quick_choices_is_played():
     async def play(app, pilot):
         await choose(pilot, "sim-ocean")
-        await until(pilot, lambda: "(INTACT)" in status(app))
+        await until(pilot, lambda: "INTEGRITY INTACT" in status(app))
         menu = app.query_one("#menu", OptionList)
         for key in ("run-fleet", "run-cogito"):  # второй выбор раньше, чем закончился сеанс
             app._choose(OptionList.OptionSelected(menu, menu.get_option(key), 0))

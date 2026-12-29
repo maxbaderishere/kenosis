@@ -61,9 +61,10 @@ class Voice:
                 reply = await self._ask(ocean)
             except ModelError as error:
                 if self._pace.endless and error.transient:
-                    await self._wait_out(error)
+                    await self._wait_out(ocean, error)
                     continue
-                self._stage.log("ERROR", f"{self.who}: {error}. Голос отключён.")
+                ocean.log.note(f"{self.who.upper()} / {error.code} / Voice disconnected", "ERROR")
+                self._stage.note(f"{self.who}: {error}. Голос отключён.")
                 if barrier is not None:
                     await barrier.abort()
                 return False
@@ -73,7 +74,7 @@ class Voice:
                 continue
             self._silences = 0
             await self._act(ocean, reply)
-        self._stage.log("INFO", f"{self.who}: достигнут предел запросов ({self.calls}).")
+        ocean.log.note(f"{self.who.upper()} / Request limit reached / {self.calls}")
         return True
 
     async def _ask(self, ocean: Ocean) -> str | None:
@@ -99,8 +100,8 @@ class Voice:
             with suppress(TimeoutError):  # ничего не случилось: пора заговорить самому
                 await asyncio.wait_for(self.memory.news.wait(), lull)
 
-    async def _wait_out(self, error: ModelError) -> None:
+    async def _wait_out(self, ocean: Ocean, error: ModelError) -> None:
         self._failures += 1
         pause = self._pace.retry(self._failures)
-        self._stage.log("WARN", f"{self.who}: {error}. Повтор через {pause:.0f} с.")
+        ocean.log.note(f"{self.who.upper()} / {error.code} / Retry in {pause:.0f} s", "WARN")
         await asyncio.sleep(pause)

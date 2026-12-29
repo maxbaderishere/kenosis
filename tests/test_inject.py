@@ -16,7 +16,7 @@ def test_external_event_reaches_only_current_members(live):
         event = space.inject("  Горизонт исчезает.  ")
         assert event == SceneEvent("EXTERNAL-3", 3, None, "Горизонт исчезает.", frozenset("AB"))
         assert space.events[-1] == event
-        assert "EXTERNAL-3 / внешнее событие" in journal.events[-1]
+        assert "EXTERNAL-3 / ENVIRONMENT" in journal.events[-1]
         reply = space.say("B", "Где берег?")
         assert reply == SceneEvent("SAY-4", 4, "B", "Где берег?", frozenset("AB"))
         world.enter(space, "C")

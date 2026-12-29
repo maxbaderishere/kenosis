@@ -7,11 +7,16 @@ from collections.abc import Iterable, Mapping
 
 from dotenv import dotenv_values
 
-from kenosis.llm import ChatModel
+from kenosis.llm import DEEPSEEK, GEMINI, GPT, ChatModel
 
+_ROUTER = "https://openrouter.ai/api/v1"
+MIX_SLOTS = ("DEEPSEEK", "GEMINI", "GPT")
 PROVIDERS = {
     "A": ("https://api.groq.com/openai/v1", "openai/gpt-oss-120b", "GROQ_API_KEY"),
-    "B": ("https://openrouter.ai/api/v1", "openrouter/free", "OPEN_ROUTER_API"),
+    "B": (_ROUTER, "openrouter/free", "OPEN_ROUTER_API"),
+    "DEEPSEEK": (_ROUTER, DEEPSEEK, "OPEN_ROUTER_API"),
+    "GEMINI": (_ROUTER, GEMINI, "OPEN_ROUTER_API"),
+    "GPT": (_ROUTER, GPT, "OPEN_ROUTER_API"),
 }
 SONNET = "anthropic/claude-sonnet-5.6"
 

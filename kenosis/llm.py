@@ -12,6 +12,10 @@ from importlib.resources import files
 from typing import Protocol
 from urllib.parse import urlsplit
 
+DEEPSEEK = "deepseek/deepseek-v4.1-flash"
+GEMINI = "google/gemini-3.5-flash-lite"
+GPT = "openai/gpt-5.4-mini"
+
 
 class Model(Protocol):
     async def respond(self, history: tuple[str, ...]) -> str | None:
@@ -22,11 +26,12 @@ class Model(Protocol):
 class ModelError(RuntimeError):
     """Сбой запроса, который следует отличать от осознанного молчания.
 
-    ``transient``: повтор того же запроса позже может удаться.
+    ``transient``: повтор того же запроса позже может удаться. ``code`` — то же для журнала.
     """
 
-    def __init__(self, message: str, *, transient: bool = False) -> None:
+    def __init__(self, message: str, *, transient: bool = False, code: str = "MODEL ERROR") -> None:
         super().__init__(message)
+        self.code = code
         self.transient = transient
 
 
@@ -85,7 +90,7 @@ class ChatModel:
         message = self._completion(f"{_INSTRUCTIONS}\n\n{null_space_rules()}", history, constant=True)
         content = message.get("content")
         if not isinstance(content, str) or not content.strip():
-            raise ModelError(f"Модель {self.model} не вернула текст", transient=True)
+            raise ModelError(f"Модель {self.model} не вернула текст", transient=True, code="EMPTY RESPONSE")
         line = " ".join(content.split())
         return None if line == "[SILENCE]" else line
 
@@ -111,11 +116,19 @@ class ChatModel:
                 {"role": "system", "content": self._cached(system) if constant else system},
                 {"role": "user", "content": json.dumps(history, ensure_ascii=False)},
             ],
-            "max_completion_tokens": 2048,
         }
+        router = url.hostname == "openrouter.ai"
+        if router and self.model in (DEEPSEEK, GEMINI, GPT):
+            # Gemini требует рассуждений даже для короткой реплики.
+            payload["max_tokens"] = 384
+            payload["reasoning"] = {"effort": "minimal" if self.model == GEMINI else "none"}
+        else:
+            payload["max_completion_tokens"] = 2048
         if tools is not None:
-            payload.update(tools=tools, tool_choice="required", parallel_tool_calls=False)
-        if url.hostname == "openrouter.ai" and self.model == "openrouter/free":
+            payload.update(tools=tools, tool_choice="required")
+            if not (router and self.model == GEMINI):
+                payload["parallel_tool_calls"] = False
+        if router and self.model == "openrouter/free":
             payload["reasoning"] = {"enabled": False}
         body = json.dumps(payload).encode()
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json",
@@ -126,7 +139,8 @@ class ChatModel:
                 response = conn.getresponse()
                 if response.status != 200:
                     raise ModelError(f"API модели {self.model} вернул HTTP {response.status}",
-                                     transient=response.status in (408, 429) or response.status >= 500)
+                                     transient=response.status in (408, 429) or response.status >= 500,
+                                     code=f"HTTP {response.status}")
                 choice = json.loads(response.read())["choices"][0]
                 message = choice["message"]
                 # OpenRouter сообщает о сбое посреди генерации внутри ответа 200.
@@ -134,9 +148,11 @@ class ChatModel:
                     raise ValueError
                 return message
         except (OSError, HTTPException) as exc:
-            raise ModelError(f"Нет связи с API модели {self.model}", transient=True) from exc
+            raise ModelError(f"Нет связи с API модели {self.model}", transient=True,
+                             code="NO CONNECTION") from exc
         except (ValueError, TypeError, KeyError, IndexError, RecursionError):
-            raise ModelError(f"Некорректный ответ API модели {self.model}", transient=True) from None
+            raise ModelError(f"Некорректный ответ API модели {self.model}", transient=True,
+                             code="INVALID RESPONSE") from None
 
     def _cached(self, text: str) -> object:
         """Claude в OpenRouter кэширует только отмеченный блок. Остальным хватает строки."""

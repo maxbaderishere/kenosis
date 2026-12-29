@@ -37,3 +37,33 @@ def test_shore_demo_gives_each_character_a_vote_and_a_line():
         tool.call(arguments)
         assert speech == "speak" and line["text"]
     assert story.outcome().startswith("Огни зажглись")
+
+
+@pytest.mark.parametrize(("sent", "ending"), [
+    (0, "не смог"), (1, "не смог"), (2, "Иду на свет"), (3, "Ответ потерян"), (5, "Ответ потерян"),
+])
+def test_council_requires_both_transmission_and_reception(sent, ending):
+    story = STORIES["council"]()
+    assert not story.tools("GUEST")
+    for index, who in enumerate(story.cast):
+        assert story.outcome() is None
+        pulse, = story.tools(who)
+        assert ("0110010" in pulse.description) == (who == "GABRIEL")
+        assert ("2, 5 и 8" in pulse.description) == (who == "ENOCH")
+        with pytest.raises(ValueError):
+            pulse.call({"mode": "other"})
+        pulse.call({"mode": "send" if index < sent else "listen"})
+        assert not story.tools(who)
+        with pytest.raises(ValueError):
+            pulse.call({"mode": "listen"})
+    assert ending in story.outcome()
+    assert STORIES["council"]().outcome() is None
+
+
+def test_council_demo_connects_all_five_in_one_round(capsys):
+    from kenosis.cli import main
+
+    assert main(["play", "council", "--rounds", "1"]) == 0
+    output = capsys.readouterr().out
+    assert "Иду на свет" in output
+    assert all(name in output for name in STORIES["council"].cast)

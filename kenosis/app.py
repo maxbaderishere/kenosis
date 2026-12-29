@@ -1,8 +1,8 @@
-"""Окно приложения: меню, лента, строка состояния и ввод.
+"""Окно приложения: меню, журнал, беседа, строка состояния и ввод.
 
 Пункты меню описаны в ``menu.py``, своей логики мира здесь нет. Сеансы те же, что у
 отдельных команд: они пишут в ``Stage`` и спрашивают строку через ``Ask``. Поле ввода
-отделено от ленты, поэтому голоса говорят, пока вы печатаете, и строку не рвут.
+отделено от лент, поэтому голоса говорят, пока вы печатаете, и строку не рвут.
 """
 
 from __future__ import annotations
@@ -22,12 +22,14 @@ from textual.widgets.option_list import Option
 
 from kenosis.menu import Entry, entries
 from kenosis.observe.casting import Voices
+from kenosis.observe.names import ENVIRONMENT
 from kenosis.stage import Stage
 from kenosis.terminal import colorize
 
 T = TypeVar("T")
 IDLE = "Ничего не запущено. Выберите симуляцию или сценарий в меню."
 NO_INPUT = "Ввод включится, когда начнётся симуляция"
+VOICE_COLORS = ("#8fd3e8", "#e8b98f", "#a9d99a", "#d3a6e8", "#e8dc8f", "#9fb4ff")
 
 
 class AppStage(Stage):
@@ -39,8 +41,10 @@ class AppStage(Stage):
         super().__init__(lambda text: self._send(app.tell, text))
 
     def status(self, text: str) -> None:
-        super().status(text)
         self._send(self._app.show_status, text)
+
+    def speech(self, who: str, text: str) -> None:
+        self._send(self._app.hear, (who, text))
 
     def offer(self, commands: Iterable[str]) -> None:
         self._send(self._app.suggest, tuple(commands))
@@ -67,24 +71,30 @@ class KenosisApp(App[None]):
     #menu:focus > .option-list--option-highlighted { background: #25607a; color: #ffffff; }
     #main { padding: 1 2 0 2; }
     #status { height: auto; min-height: 1; padding: 0 1; background: #16222f; }
-    #feed { height: 1fr; margin: 1 0; background: #0b1118; scrollbar-size-vertical: 1; }
+    #main .caption { padding: 1 0 0 0; }
+    #feed, #talk { height: 1fr; background: #0b1118; scrollbar-size-vertical: 1; }
+    #feed-title { display: none; }
+    #dialogue { height: 1fr; display: none; }
+    #line { margin: 1 0 0 0; }
     #line { background: #16222f; border: tall #16222f; }
     #line:focus { border: tall #25607a; }
     """
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("escape", "menu", "Меню", priority=True),
         Binding("f4", "finish", "Завершить сеанс", priority=True),
-        Binding("ctrl+l", "clear", "Очистить ленту", priority=True),
+        Binding("ctrl+l", "clear", "Очистить ленты", priority=True),
         Binding("ctrl+q", "quit", "Выход", priority=True),
     ]
 
     def __init__(self) -> None:
         super().__init__()
         self._voices = Voices.LOCAL
+        self._autoplay: asyncio.Future[object] | None = None
         self._wanted: Entry | None = None  # что выбрано последним
         self._lines: asyncio.Queue[str | None] | None = None  # ввод текущего сеанса
         self._turn = asyncio.Lock()  # следующий сеанс ждёт, пока завершится прежний
         self._entries = entries(lambda: self._voices)
+        self._speakers: list[str] = []  # в порядке появления, по нему выбирается цвет
 
     # --- окно ---
 
@@ -96,7 +106,7 @@ class KenosisApp(App[None]):
         with Horizontal():
             with Vertical(id="side"):
                 yield Label("КЕНОЗИС", id="title")
-                yield Label("Голоса Альфы и Беты", classes="caption")
+                yield Label("Голоса участников", classes="caption")
                 yield Select([(v.value, v) for v in Voices], value=self._voices,
                              allow_blank=False, compact=True, id="voices")  # fmt: skip
                 yield OptionList(
@@ -107,7 +117,11 @@ class KenosisApp(App[None]):
                 )  # fmt: skip
             with Vertical(id="main"):
                 yield Static(IDLE, id="status")
+                yield Label("Технический журнал", classes="caption", id="feed-title")
                 yield RichLog(id="feed", wrap=True, min_width=20, max_lines=5_000)
+                with Vertical(id="dialogue"):
+                    yield Label("Беседа", classes="caption")
+                    yield RichLog(id="talk", wrap=True, min_width=20, max_lines=5_000)
                 yield Input(id="line", disabled=True, placeholder=NO_INPUT)
         yield Footer()
 
@@ -116,6 +130,17 @@ class KenosisApp(App[None]):
 
     def tell(self, text: str) -> None:
         self.query_one("#feed", RichLog).write(Text.from_ansi(colorize(text)))
+
+    def hear(self, line: tuple[str, str]) -> None:
+        """Реплика. Слова голоса журналом не раскрашиваются, выделено только имя."""
+        who, text = line
+        if who == ENVIRONMENT:
+            style = "italic #7f93a8"
+        else:
+            if who not in self._speakers:
+                self._speakers.append(who)
+            style = f"bold {VOICE_COLORS[self._speakers.index(who) % len(VOICE_COLORS)]}"
+        self.query_one("#talk", RichLog).write(Text.assemble((f"{who}: ", style), text))
 
     def show_status(self, text: str) -> None:
         self.query_one("#status", Static).update(Text.from_ansi(colorize(text)))
@@ -148,12 +173,15 @@ class KenosisApp(App[None]):
         self.query_one("#menu", OptionList).focus()
 
     def action_clear(self) -> None:
-        self.query_one("#feed", RichLog).clear()
+        for log in self.query(RichLog):
+            log.clear()
 
     def action_finish(self) -> None:
         """Завершить сеанс так же, как это делает конец ввода: все выходят сами."""
         if self._lines is not None:
             self._lines.put_nowait(None)
+        if self._autoplay is not None:
+            self._autoplay.cancel()
 
     # --- сеансы ---
 
@@ -165,6 +193,9 @@ class KenosisApp(App[None]):
             lines: asyncio.Queue[str | None] = asyncio.Queue()
             line, stage = self.query_one("#line", Input), AppStage(self)
             self.action_clear()
+            self._speakers.clear()
+            for part in ("#feed-title", "#dialogue"):  # одну ленту подписывать незачем
+                self.query_one(part).display = entry.dialogue
             self.show_status(entry.title)
             if entry.interactive:
                 self._lines = lines
@@ -172,7 +203,15 @@ class KenosisApp(App[None]):
                 line.placeholder = "Команда или текст. Стрелка вправо дополняет подсказку"
                 line.focus()
             try:
-                await entry.play(stage, lines.get)
+                if entry.dialogue and not entry.interactive:
+                    self._autoplay = asyncio.ensure_future(entry.play(stage, lines.get))
+                    await self._autoplay
+                else:
+                    await entry.play(stage, lines.get)
+            except asyncio.CancelledError:
+                if self._autoplay is None or not self._autoplay.cancelled():
+                    raise
+                stage.note("Сеанс остановлен.")
             except ValueError as error:  # например, не задан ключ провайдера
                 stage.log("ERROR", str(error))
             except Exception as error:
@@ -180,6 +219,7 @@ class KenosisApp(App[None]):
                 self.log.error(repr(error))
                 stage.log("ERROR", f"Сеанс прерван: {type(error).__name__}: {error}")
             finally:
+                self._autoplay = None
                 self._lines = None
                 line.clear()
                 line.suggester = None

@@ -13,7 +13,7 @@ def personal(name: str) -> dict[str, Tool]:
 
 
 def test_personal_tools_are_distinct() -> None:
-    assert set(CHARACTERS) == {"PROVIDENCE", "LUCIFER", "METATRON"}
+    assert set(CHARACTERS) == {"PROVIDENCE", "LUCIFER", "METATRON", "GABRIEL", "ENOCH"}
     seen = {"speak", "silence", "remember", "recall"}
     for name in CHARACTERS:
         tools = personal(name)
@@ -53,7 +53,18 @@ def test_metatron_keeps_the_original_voices_distinct() -> None:
     assert "8640" in malum and "+60" in malum
 
 
+def test_gabriel_counts_flashes_and_enoch_compares_intervals() -> None:
+    flashes = personal("GABRIEL")["count_flashes"]
+    assert flashes.call({"samples": "0110010"}).endswith("2.")
+    assert flashes.call({"samples": "111"}).endswith("1.")
+    period = personal("ENOCH")["check_period"]
+    assert period.call(dict(first="2", second="5", third="8")).endswith("равны 3.")
+    assert period.call(dict(first="2", second="5", third="9")).endswith("3 и 4.")
+
+
 @pytest.mark.parametrize(("role", "tool", "arguments"), [
+    ("GABRIEL", "count_flashes", dict(samples="11?01")),
+    ("ENOCH", "check_period", dict(first="2", second="5", third="4")),
     ("PROVIDENCE", "decide", dict(context="x", cars="5", medical="3", promised="3", priority="medical")),
     ("LUCIFER", "hypotheses", dict(duplicate="да", later="?", persists="?", goal="может быть")),
     ("METATRON", "soul_seconds", dict(observers="144", seconds="-1", registered="8700")),

@@ -12,26 +12,36 @@ SPACE ACCESS:             OPEN
 OBSERVED INTEGRITY:       INTACT
 OBSERVER PRESENCE:        PRESENT
 SESSION STATE:            OPEN
-RUNTIME:                  qualia-runtime 5.0.14
+RUNTIME:                  5.0.14
 CLOCK:                    COORDINATOR / MONOTONIC
 NOW:                      7000 ms
 GRANT:                    G-1 / REVISION 1
+GRANT STATE:              OPEN
 VALID UNTIL:              9000 ms
 TIME REMAINING:           2000 ms
 
 SCENE MEMBERS:            2
-PRESENT:                  GABRIEL, PROVIDENCE
+SUBJECT A:                GABRIEL
+SUBJECT B:                PROVIDENCE
+SCENE ONLY:               NONE
+ACTIVE PARTICIPANTS:      2
+MUTUAL CONSENT:           CONFIRMED
 
-GRANT STATE:              OPEN
-CONSENTS RECEIVED:        2
-PROTOCOL LEVEL:           Q-1
+QUALIA PROTOCOL:          ACTIVE
+PROTOCOL LEVEL:           Q-1 / SENSORY
 MODE:                     SYNAPSIS
-SCOPE:                    THERMAL.COLD.RIGHT_HAND
+ANCHOR A:                 ARK
+ANCHOR B:                 ARK
+IDENTITY SEPARATION:      STABLE
 
 SCENE EVENT:              WATER-3
 ACT:                      A-1
+EXPERIENCE ORIGIN:        GABRIEL
+EXPERIENCE PARTICIPANTS:  2
+SCOPE:                    THERMAL.COLD.RIGHT_HAND
 ACT STATUS:               IN_DOUBT
 ACTS REMAINING:           0
+MEMORY TRANSFER:          NONE
 PAYLOAD RECORDING:        OFF
 REPLAY:                   DISABLED
 ```
@@ -46,16 +56,15 @@ ELAPSED / SESSION START / COORDINATOR 0 ms
 +00:00.000   [INFO]   ENTER-1 / GABRIEL
 +00:00.000   [INFO]   ENTER-2 / PROVIDENCE
 +00:00.000   [INFO]   WATER-3 / GABRIEL
-+00:01.000   [INFO]   G-1 / REVISION 1 proposed / Q-1 / SYNAPSIS
-+00:01.200   [INFO]   G-1 / REVISION 1 / GABRIEL consented
-+00:01.700   [INFO]   G-1 / REVISION 1 / PROVIDENCE consented
-+00:01.700   [INFO]   G-1 / REVISION 1 active
-+00:01.700   [INFO]   A-1 admitted / G-1 / REVISION 1
-+00:01.700   [INFO]   A-1 dispatched / GABRIEL
-+00:01.700   [INFO]   A-1 dispatched / PROVIDENCE
++00:01.000   [INFO]   G-1 / REVISION 1 proposed / Q-1 / SYNAPSIS / SOURCE GABRIEL
++00:01.200   [INFO]   G-1 / REVISION 1 / GABRIEL / Consent confirmed
++00:01.700   [INFO]   G-1 / REVISION 1 / PROVIDENCE / Consent confirmed
++00:01.700   [INFO]   G-1 / REVISION 1 / Grant active
++00:01.700   [INFO]   A-1 admitted / G-1 / REVISION 1 / THERMAL.COLD.RIGHT_HAND
 +00:05.740   [INFO]   A-1 / GABRIEL / APPLIED
 +00:05.740   [WARN]   A-1 / PROVIDENCE / Receipt unavailable
 +00:05.740   [WARN]   A-1 / IN_DOUBT
++00:05.740   [INFO]   A-1 / Replay blocked
 ```
 
 Время отсчитывается от начала встречи. При совпадении отметок сохранён порядок событий.

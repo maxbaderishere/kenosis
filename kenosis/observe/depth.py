@@ -40,7 +40,7 @@ def bench(level: QLevel) -> Runtime:
     """Сборка с пределом, который выбрал ведущий. По умолчанию действует EDEN."""
     if level is QLevel.UNITY:
         raise TermsError("Q-5 — диагноз, а не предел. Предел не бывает выше Q-4")
-    return EDEN if level is EDEN.max_level else Runtime("стенд ведущего", level)
+    return EDEN if level is EDEN.max_level else Runtime("DIRECTOR BENCH", level)
 
 
 def quality_name(channel: str) -> str:

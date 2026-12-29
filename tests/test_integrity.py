@@ -393,7 +393,7 @@ def test_participant_journals_are_independent_and_see_no_diagnosis(live):
             assert f"{label + ':':26}{value}" in card
         outside = s.world.supervisor.render(s.space.ref)
         assert outside.startswith("SUPERVISOR / TEST-A + TEST-B / OCEAN#12\n")
-        assert "[CRITICAL] SIMULATOR ONLY / ALETHEIA / APOCALYPSIS" in outside
+        assert "[CRITICAL]   SIMULATOR ONLY / ALETHEIA / APOCALYPSIS" in outside
 
     live(play)
 

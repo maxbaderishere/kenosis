@@ -40,7 +40,7 @@ class NullSpaceError(Exception):
     @property
     def entry(self) -> str:
         """Строка журнала: код, кому отказано и о чём шла речь."""
-        parts = (self.code, ", ".join(sorted(self.audience)), self.about.upper())
+        parts = (self.code, ", ".join(sorted(self.audience)).upper(), self.about.upper())
         return " / ".join(part for part in parts if part)
 
 

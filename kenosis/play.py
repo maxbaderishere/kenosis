@@ -6,7 +6,7 @@ from collections import deque
 from collections.abc import Mapping
 
 from kenosis.llm import ModelError
-from kenosis.providers import PROVIDERS, assigned, configuration, remote
+from kenosis.providers import MIX_SLOTS, PROVIDERS, assigned, configuration, remote
 from kenosis.roles import Action, Brain, Character, Story, Tool
 from kenosis.space import SceneEvent
 from kenosis.stage import Stage
@@ -44,8 +44,9 @@ class Player:
 
 class Game:
     def __init__(self, story: Story, characters: Mapping[str, type[Character]],
-                 brains: Mapping[str, Brain], stage: Stage) -> None:
+                 brains: Mapping[str, Brain], stage: Stage, *, max_calls: int = MAX_CALLS) -> None:
         self.stage = stage
+        self.max_calls = max_calls
         self.story = story
         self.world = World()
         self.space = self.world.directory.open("PLAY")
@@ -61,7 +62,7 @@ class Game:
         for who in event.audience:
             self.players[who].history.append(f"{event.actor or 'Среда'}: {event.description}")
         if event.actor and event.event_id.startswith("SAY-"):
-            self.stage.say(event.actor, event.description)
+            self.stage.speech(event.actor, event.description)
 
     def _tools(self, who: str) -> dict[str, Tool]:
         player = self.players[who]
@@ -88,7 +89,7 @@ class Game:
         player = self.players[who]
         role = (f"Ты {who}. {player.character.persona}\nУчастники: {', '.join(self.story.cast)}."
                 f"\n{self.story.premise}")
-        for remaining in range(MAX_CALLS, 0, -1):
+        for remaining in range(self.max_calls, 0, -1):
             tools = self._tools(who)
             name, args = await player.brain.choose(
                 f"{role}\nОсталось вызовов в этом ходу: {remaining}.",
@@ -130,23 +131,26 @@ class Game:
 
 
 async def play_session(story: Story, stage: Stage, rounds: int, live: bool,
-                       assignments: list[str]) -> str | None:
+                       assignments: list[str], *, mix: bool = False) -> str | None:
     from kenosis.characters import CHARACTERS
 
     brains: dict[str, Brain] = {}
+    max_calls = 3 if mix else MAX_CALLS
     if live:
         slots = assigned(assignments, story.cast)
         if unknown := set(slots.values()) - PROVIDERS.keys():
-            raise ValueError(f"Модели {', '.join(sorted(unknown))} нет. Доступны A и B")
+            raise ValueError(f"Модели {', '.join(sorted(unknown))} нет. Доступны {', '.join(PROVIDERS)}")
         config = configuration()
-        for who in story.cast:
-            model = remote(slots.get(who, "A"), config)
+        defaults = MIX_SLOTS if mix else ("A",)
+        for index, who in enumerate(story.cast):
+            model = remote(slots.get(who, defaults[index % len(defaults)]), config)
             brains[who] = model
             stage.note(f"{who} — {model.model}")
-        stage.note(f"API включён. До {rounds * MAX_CALLS} запросов на персонажа.")
+        stage.note(f"API включён. До {rounds * max_calls} запросов на персонажа, "
+                   f"всего до {rounds * max_calls * len(story.cast)}.")
     else:
         if assignments:
             raise ValueError("Для --brain нужен --live")
         stage.note("Локальная демонстрация по сценарию без LLM.")
         brains = {who: Script(story.demo(who)) for who in story.cast}
-    return await Game(story, CHARACTERS, brains, stage).run(rounds)
+    return await Game(story, CHARACTERS, brains, stage, max_calls=max_calls).run(rounds)

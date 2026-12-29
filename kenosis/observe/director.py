@@ -7,7 +7,8 @@ from dataclasses import dataclass
 
 from kenosis.errors import NullSpaceError, SpaceError
 from kenosis.observe.depth import parse_level
-from kenosis.observe.ocean import CALM, ICE, WATER, told
+from kenosis.observe.names import ENVIRONMENT
+from kenosis.observe.ocean import CALM, ICE, WATER, is_speech
 from kenosis.observe.session import Observation
 from kenosis.qualia.terms import QLevel
 from kenosis.space import Access, SceneObject
@@ -41,7 +42,8 @@ class Director:
                                   self._impose, True),
             "/закрыть": Command("закрыть океан штатно", self._close, True),
             "/новый": Command("открыть следующий океан и впустить всех", self._renew),
-            "/журнал": Command("общая лента этого океана", self._show_events),
+            "/журнал": Command("выгрузка журнала: карточка, лента событий, сводка узла", self._show_journal),
+            "/беседа": Command("всё, что говорили в этом океане", self._show_talk),
             "/ведущий": Command("внешний журнал по всем океанам", self._show_records),
             "/помощь": Command("этот список", self._help),
         }
@@ -62,7 +64,7 @@ class Director:
                 if line:
                     await self.handle(line)
         finally:
-            await self._session.part()
+            await self._session.finish()
 
     async def handle(self, line: str) -> None:
         if not line.startswith("/"):
@@ -87,7 +89,7 @@ class Director:
         try:
             self._session.space.inject(text)
         except SpaceError as refusal:
-            self._stage.log(refusal.level, f"Событие не попало в сцену. {refusal}.")
+            self._stage.note(f"Событие не попало в сцену. {refusal}.")
 
     # --- команды ---
 
@@ -102,7 +104,9 @@ class Director:
         self._session.show_state()
         spent = ", ".join(f"{v.who} {v.calls}" for v in self._session.voices.values())
         self._stage.note(f"Запросов: {spent}.")
-        self._stage.note("\n" + self._session.world.supervisor.card(self._session.space.ref))
+        for line in ("", *self._session.ocean.log.card_lines(), ""):
+            self._stage.line(line)
+        self._stage.line(self._session.world.supervisor.card(self._session.space.ref))
 
     async def _force(self, _: str) -> None:
         await self._session.force_attempt()
@@ -150,14 +154,14 @@ class Director:
             if raw:
                 await self._session.bond.limit(parse_level(raw))
         except NullSpaceError as refusal:
-            self._stage.log(refusal.level, f"Потолок не изменён: {refusal}.")
+            self._stage.note(f"Потолок не изменён: {refusal}.")
         self._stage.note(self._session.bond.describe())
 
     async def _impose(self, raw: str) -> None:
         try:
             await self._session.bond.impose(parse_level(raw))
         except NullSpaceError as refusal:
-            self._stage.log(refusal.level, f"Глубина не изменена: {refusal}.")
+            self._stage.note(f"Глубина не изменена: {refusal}.")
 
     async def _close(self, _: str) -> None:
         self._session.world.directory.close(self._session.space.ref)
@@ -172,12 +176,20 @@ class Director:
         except ValueError as error:
             self._stage.note(f"{error}.")
 
-    async def _show_events(self, _: str) -> None:
+    async def _show_journal(self, _: str) -> None:
+        self._stage.line("\n" + self._session.ocean.log.render())
+
+    async def _show_talk(self, _: str) -> None:
+        self._stage.note("Беседа целиком:")
         for event in self._session.space.events:
-            self._stage.note(f"{event.index}. {told(event)}")
+            if is_speech(event) or event.actor is None:
+                self._stage.speech(event.actor or ENVIRONMENT, event.description)
 
     async def _show_records(self, _: str) -> None:
         watch = self._session.world.supervisor
         refs = (ocean.space.ref for ocean in self._session.oceans)
         reports = [watch.render(ref) for ref in refs if watch.records(ref)]
-        self._stage.note("\n" + "\n\n".join(reports) if reports else "Событий ведущего пока не было.")
+        if reports:
+            self._stage.line("\n" + "\n\n".join(reports))
+        else:
+            self._stage.note("Событий ведущего пока не было.")

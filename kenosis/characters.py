@@ -1,4 +1,4 @@
-"""Личные инструменты трёх участников Нулевого пространства."""
+"""Личные инструменты участников Нулевого пространства."""
 
 from __future__ import annotations
 
@@ -164,6 +164,48 @@ class Metatron(Character):
         )
 
 
+class Gabriel(Character):
+    name = "GABRIEL"
+    persona = (
+        "Ты Габриэл, человек на берегу. Расскажи, что сам видел или слышал. "
+        "Отличай наблюдение от догадки о том, кто подал сигнал."
+    )
+
+    def tools(self) -> tuple[Tool, ...]:
+        return (
+            Tool("count_flashes", "Посчитать отдельные вспышки по записи наблюдения.",
+                 {"samples": "Ряд из 0 (темно) и 1 (светло) без пробелов."}, self.count_flashes),
+        )
+
+    def count_flashes(self, samples: str) -> str:
+        if not samples or set(samples) - {"0", "1"}:
+            raise ValueError("Укажи ряд из нулей и единиц.")
+        return f"Отдельных вспышек — {('0' + samples).count('01')}."
+
+
+class Enoch(Character):
+    name = "ENOCH"
+    persona = (
+        "Ты Енох, хранитель прошлого. Сверяй события с записями. "
+        "Объясни остальным, что уже происходило и где в свидетельствах есть пробел."
+    )
+
+    def tools(self) -> tuple[Tool, ...]:
+        return (
+            Tool("check_period", "Проверить, повторяется ли интервал между тремя сигналами.",
+                 {"first": "Первая отметка времени", "second": "Вторая отметка времени",
+                  "third": "Третья отметка времени"}, self.check_period),
+        )
+
+    def check_period(self, first: str, second: str, third: str) -> str:
+        a, b, c = map(_count, (first, second, third))
+        if not a < b < c:
+            raise ValueError("Отметки должны идти по возрастанию.")
+        if b - a == c - b:
+            return f"Оба интервала равны {b - a}."
+        return f"Интервалы различаются — {b - a} и {c - b}."
+
+
 CHARACTERS: dict[str, type[Character]] = {
-    cls.name: cls for cls in (ProvidenceCharacter, Lucifer, Metatron)
+    cls.name: cls for cls in (ProvidenceCharacter, Lucifer, Metatron, Gabriel, Enoch)
 }

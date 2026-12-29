@@ -21,9 +21,6 @@ from kenosis.stage import Stage
 from kenosis.world import World
 
 _ACCESS = {Access.OPEN: "открыт", Access.ISOLATED: "изолирован до проверки", Access.CLOSED: "закрыт"}
-_INTEGRITY = {
-    Integrity.INTACT: "цела", Integrity.DEGRADED: "нарушена", Integrity.COLLAPSED: "разрушена",
-}  # fmt: skip
 
 # Подготовить голос и органы чувств новичка: имя и, если назван, слот модели.
 Recruit = Callable[[str, str], Awaitable[tuple[Model, Sensorium]]]
@@ -77,13 +74,22 @@ class Observation:
         return self._recruit is not None
 
     def show_state(self) -> None:
-        """Одна строка о целостности. Ведущий видит и правду, и то, что доступно снаружи."""
-        seen = self.world.supervisor.observed(self.space.ref)
+        """Строка состояния для ведущего: и правда о сцене, и то, что видно снаружи.
+
+        В журнал сеанса попадает только второе.
+        """
+        self.ocean.log_state()
+        seen = self.world.supervisor.observed(self.space.ref) or "UNKNOWN"
         self.stage.status(
-            f"◈ {self.space.ref}. Целостность: {_INTEGRITY[self.space.integrity]}"
-            f" ({self.space.integrity}). Доступ: {_ACCESS[self.space.access]} ({self.space.access})."
-            f" Связь: {self.bond.level}, потолок {self.bond.ceiling}. Снаружи видно: {seen or 'UNKNOWN'}."
+            f"◈ {self.space.ref} / ACCESS {self.space.access} / INTEGRITY {self.space.integrity}"
+            f" / OBSERVED {seen} / LEVEL {self.bond.level} / CEILING {self.bond.ceiling}"
         )
+
+    def show_report(self) -> None:
+        """Сводка узла: что осталось, когда участники вышли."""
+        self.stage.line("")
+        for line in self.ocean.log.panel_lines():
+            self.stage.line(line)
 
     # --- ход сеанса ---
 
@@ -97,9 +103,10 @@ class Observation:
             # Голоса, остановленные ведущим, сбоем модели не считаются.
             return all([talk.result() for talk in done if not talk.cancelled()])
         finally:
-            await self.part()
+            await self.finish()
 
     async def begin(self, barrier: asyncio.Barrier | None = None) -> None:
+        self.ocean.show_journal()
         self.show_state()
         await self._show_understanding()
         self.start_voices(barrier)
@@ -120,6 +127,11 @@ class Observation:
         self._listeners.clear()
         self._talks.clear()
 
+    async def finish(self) -> None:
+        """Завершить сеанс и показать, что остаётся в узле."""
+        await self.part()
+        self.show_report()
+
     async def renew(self) -> None:
         """Открыть следующий океан и впустить всех."""
         self.world.directory.close(self.space.ref)
@@ -127,6 +139,7 @@ class Observation:
         self._open_ocean()
         if not self._ark:
             self.space.inject(RENEWED)
+        self.ocean.show_journal()
         self.show_state()
         self.start_voices()
 
@@ -187,7 +200,7 @@ class Observation:
         if space is self.space:
             self._silence()
             if space.integrity is Integrity.COLLAPSED:
-                self.stage.log("ERROR", "Связь со сценой потеряна. Причина неизвестна.")
+                self.ocean.log.note("Scene link lost / Cause UNKNOWN", "ERROR")
             self.show_state()
 
     def _require_conversation(self) -> None:
@@ -202,5 +215,5 @@ class Observation:
             return
         pairs = await asyncio.to_thread(understanding, dict(self._sensoria))
         (speaker, listener), worst = min(pairs.items(), key=lambda pair: pair[1])
-        self.stage.note(f"LCP: проверено направлений {len(pairs)}. Слабейшее: {speaker} → {listener},"
-                        f" узнано {worst:.0%} качеств.")
+        self.ocean.log.note(f"LCP verified / Directions {len(pairs)}"
+                            f" / Weakest {speaker.upper()} > {listener.upper()} {worst:.0%}")

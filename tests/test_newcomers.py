@@ -165,7 +165,7 @@ def test_ocean_isolated_while_the_newcomer_learns():
 def test_cli_plays_the_named_cast(capsys):
     assert main(["observe", "Альфа", "Бета", "Гамма", "--rounds", "2"]) == 0
     output = capsys.readouterr().out
-    assert "Гамма: Я здесь" in output and "LCP: проверено направлений 6" in output
+    assert "Гамма: Я здесь" in output and "LCP verified / Directions 6" in output
 
 
 def test_slots_are_dealt_in_turn_and_local_voices_cost_nothing(monkeypatch):

@@ -16,7 +16,8 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 
-from kenosis.errors import NullSpaceError, TermsError
+from kenosis.errors import Level, NullSpaceError, TermsError
+from kenosis.null_journal import NullJournal
 from kenosis.observe.depth import (
     MEANING, QUALITIES, bench, content, how_to_share, parse_level, quality_name,
 )
@@ -59,14 +60,14 @@ class Bond:
         space: NullSpace,
         memory: Mapping[str, deque[str]],
         *,
-        report: Callable[[str], None],
+        log: NullJournal,
         changed: Callable[[], None],
     ) -> None:
-        self.session = f"OBS-{space.ref.generation}"
+        self.session = log.session
         self._world = world
         self._space = space
         self._memory = memory
-        self._report = report
+        self._log = log
         self._changed = changed
         self._pact: _Pact | None = None
         self._offer: _Pact | None = None
@@ -169,7 +170,8 @@ class Bond:
             return await action(who, rest.strip())
         except NullSpaceError as refusal:
             self._tell(who, f"Не получилось: {refusal}.")
-            self._report(f"{who}: {word} не выполнено. {refusal}.")
+            request = action.__name__.strip("_").upper()
+            self._log.note(f"{who.upper()} / {request} refused / {refusal.code}", Level.WARN)
             return ""
 
     async def _propose(self, who: str, rest: str) -> str:
@@ -187,7 +189,6 @@ class Bond:
         if previous is not None:
             await self._close(previous, who, "новое предложение")
         self._tell_all(f"{who} предлагает {level} ({MEANING[level]}).")
-        self._report(f"{who} предлагает {level} ({MEANING[level]}). Нужны согласия всех.")
         await self._sign(who, offer)
         return aloud
 
@@ -201,7 +202,6 @@ class Bond:
             raise TermsError("состав сцены изменился, нужно новое предложение")
         if who in offer.agreed:
             raise TermsError("твоё согласие уже есть, ждём остальных")
-        self._report(f"{who} соглашается на {offer.level}.")
         await self._sign(who, offer)
         return aloud
 
@@ -212,7 +212,6 @@ class Bond:
         self._offer = None
         await self._close(offer, who, "отказ")
         self._tell_all(f"{who} отказывается от {offer.level}. Связь остаётся на {self.level}.")
-        self._report(f"{who} отказывается от {offer.level}. Связь остаётся на {self.level}.")
         return aloud
 
     async def _withdraw(self, who: str, aloud: str) -> str:
@@ -228,7 +227,6 @@ class Bond:
         if live is not None:
             await self._close(live, who, "отзыв")
             self._tell_all(f"{who} выходит из связи. Теперь {self.level}. Прожитое остаётся прожитым.")
-        self._report(f"{who} отзывает согласие. Связь: {self.level}.")
         self._changed()
         return aloud
 
@@ -281,7 +279,6 @@ class Bond:
             await self._replace(pact)
             self._tell_all(f"Глубина связи изменена извне: {target} ({MEANING[target]})."
                            " Согласия никто не давал. Выйти можно сразу: /отозвать.")
-            self._report(f"Навязана глубина {target}. Согласий нет, каждый может выйти.")
             self._changed()
         elif level is not QLevel.UNITY:
             raise TermsError(f"связь уже на {level}")
@@ -332,10 +329,8 @@ class Bond:
             accuracy = await coordinator.calibrate(terms.key)
             if coordinator.journal.grants[terms.key].ended is not None:
                 await self._close(pact, pact.by, "калибровка")
-                failed = (f"{pact.level} не открыт: участники плохо различают переданное"
-                          f" ({accuracy:.0%}). Связь остаётся на {self.level}.")
-                self._tell_all(failed)
-                self._report(failed)
+                self._tell_all(f"{pact.level} не открыт: участники плохо различают переданное"
+                               f" ({accuracy:.0%}). Связь остаётся на {self.level}.")
                 return
         await self._replace(pact)
         self._tell_all(f"Согласились все. Связь теперь {pact.level} ({MEANING[pact.level]}).")
@@ -361,7 +356,11 @@ class Bond:
     # --- прожитое ---
 
     def _told_what_was_lived(self, level: QLevel, who: str, text: str, record: ActRecord) -> None:
-        """Рассказать каждому только о том, что подтвердила его собственная квитанция."""
+        """Рассказать каждому только о том, что подтвердила его собственная квитанция.
+
+        В журнал идут квитанции и исход, само пережитое остаётся у голосов.
+        """
+        self._log.finished(record)
         lived = {w for w in record.act.participants if record.status_of(w) is ReceiptStatus.APPLIED}
         felt = {w: self._recognised(w, record.act.key) for w in sorted(lived)}
         for name, quality in felt.items():
@@ -378,8 +377,6 @@ class Bond:
             else:
                 self._tell(name, f"Ты чувствуешь от первого лица: {quality}. Источник — {who}."
                                  " Причина тебе не передана.")
-        heard = "; ".join(f"{name}: {quality}" for name, quality in felt.items() if name != who)
-        self._report(f"{level}. {who} делится: {text}. {record.outcome}. Узнали: {heard or 'никто'}.")
 
     def _recognised(self, who: str, act: ActKey) -> str:
         biography = self._world.links[who].adapter.subject.biography
@@ -390,20 +387,24 @@ class Bond:
 
     async def _continue_thought(self, thought: SharedThought, who: str, text: str) -> None:
         echo = await thought.extend(who, text)
-        self._report(f"Чужих слов {echo:.0%}. Запас авторства {thought.margin:.3f},"
-                     f" ниже {SEPARABLE_MARGIN} наступает Q-5.")
+        self._log.note(f"Shared thought / Echo {echo:.0%} / Attribution margin {thought.margin:.3f}"
+                       f" / Threshold {SEPARABLE_MARGIN}")
         self._diagnose(thought)
 
     async def _overwhelm(self, thought: SharedThought) -> None:
         await thought.overwhelm()
         self._diagnose(thought)
         if not self.dissolved:
-            self._report("Авторство всё ещё различимо, Q-5 не наступил.")
+            self._log.note("Attribution separable / Q-5 not detected")
 
     def _diagnose(self, thought: SharedThought) -> None:
         if thought.separable or self.dissolved:
             return
+        # Порядок признаков из §13.3: сначала Q-4 и авторство, затем диагноз.
+        self._log.note("Q-4 unstable / Attribution DEGRADED", Level.WARN)
+        self._log.note("Identity isolation FAILED", Level.ERROR)
         self._world.coordinator.report(self.session, Incident.EGO_DISSOLUTION)
+        self._log.note("Q-5 detected / New acts blocked", Level.ERROR)
         for lines in self._memory.values():
             blurred = [re.sub(rf"^({re.escape(MARK)} Общая мысль, продолжает) [^:]+:",
                               rf"\1 {SOMEONE}:", line) for line in lines]
@@ -411,7 +412,6 @@ class Bond:
             lines.extend(blurred)
         self._tell_all("Q-5. Уже нельзя надёжно сказать, кто продолжает мысль. Новые общие акты"
                        " остановлены. Выйти может каждый: /отозвать.")
-        self._report("Диагноз Q-5, код QX-003. Новые совместные акты заблокированы, выход свободен.")
         self._changed()
 
     # --- вывод ---
