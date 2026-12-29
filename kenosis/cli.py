@@ -68,6 +68,13 @@ def _parser() -> argparse.ArgumentParser:
     observe.add_argument("--ark", action="store_true",
                          help="путь к Ковчегу: вдвоём на Q-4 его можно вскрыть, и это завершит симуляцию")
     _voice_options(observe)
+    city = command("city", _city, "город и два мира: три фракции, Метатрон и ночи в Нулевом пространстве")
+    city.add_argument("--days", type=int, default=10, metavar="N", help="сколько дней прожить, по умолчанию 10")
+    city.add_argument("--seed", type=int, default=1, metavar="N",
+                      help="начальное число: с одним числом по простым правилам выходит одна история")
+    city.add_argument("--ollama", action="store_true",
+                      help="персонажами управляет модель на этом компьютере, бесплатно. Без флага — простые правила")
+    city.add_argument("--model", default="", metavar="МОДЕЛЬ", help="с --ollama: какая из скачанных моделей")
     command("lexicon", _lexicon, "словарь Плеромы").add_argument(
         "term", nargs="?", default="", help="часть имени, например tehom")
     return parser
@@ -154,6 +161,31 @@ def _observe(args: argparse.Namespace, stage: Stage) -> int:
     except ValueError as error:
         raise UsageError(str(error)) from error
     return 0 if done else 1
+
+
+def _city(args: argparse.Namespace, stage: Stage) -> int:
+    from kenosis.city.factions import FACTIONS
+    from kenosis.city.life import live
+    from kenosis.city.minds import Mind, ModelMind
+    from kenosis.llm import ModelError
+    from kenosis.ollama import OLLAMA_MODELS, OllamaModel, ollama
+    from kenosis.providers import configuration
+
+    if args.model and not args.ollama:
+        raise UsageError("Для --model нужен --ollama")
+    minds: dict[str, Mind] | None = None
+    try:
+        if args.ollama:
+            model = OllamaModel(args.model) if args.model else ollama(next(iter(OLLAMA_MODELS)), configuration())
+            minds = {who: ModelMind(who, model) for who in FACTIONS}
+            stage.note(f"За всех четверых решает {model.model} на этом компьютере.")
+        asyncio.run(live(stage, seed=args.seed, days=args.days, minds=minds))
+    except ValueError as error:
+        raise UsageError(str(error)) from error
+    except ModelError as error:
+        stage.log("ERROR", str(error))
+        return 1
+    return 0
 
 
 def _lexicon(args: argparse.Namespace, stage: Stage) -> int:
