@@ -42,7 +42,7 @@ def test_shore_demo_gives_each_character_a_vote_and_a_line():
 
 
 @pytest.mark.parametrize(("sent", "ending"), [
-    (0, "не смог"), (1, "не смог"), (2, "Иду на свет"), (3, "Ответ потерян"), (5, "Ответ потерян"),
+    (0, "не смог"), (1, "не смог"), (2, "Иду на свет"), (3, "Ответ потерян"), (4, "Ответ потерян"),
 ])
 def test_council_requires_both_transmission_and_reception(sent, ending):
     story = STORIES["council"]()
@@ -50,8 +50,8 @@ def test_council_requires_both_transmission_and_reception(sent, ending):
     for index, who in enumerate(story.cast):
         assert story.outcome() is None
         pulse, = story.tools(who)
-        assert ("0110010" in pulse.description) == (who == "GABRIEL")
-        assert ("2, 5 и 8" in pulse.description) == (who == "ENOCH")
+        assert ("0110010" in pulse.description) == (who == "METATRON")
+        assert ("2, 4 и 6" in pulse.description) == (who == "ENOCH")
         with pytest.raises(ValueError):
             pulse.call({"mode": "other"})
         pulse.call({"mode": "send" if index < sent else "listen"})
@@ -62,7 +62,7 @@ def test_council_requires_both_transmission_and_reception(sent, ending):
     assert STORIES["council"]().outcome() is None
 
 
-def test_council_demo_connects_all_five_in_one_round(capsys):
+def test_council_demo_connects_everyone_in_one_round(capsys):
     from kenosis.play import play_session
     from kenosis.stage import Stage
 

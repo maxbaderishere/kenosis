@@ -165,7 +165,7 @@ def test_failed_api_does_not_take_the_choice_from_others():
             return "silence", {}
 
     async def play():
-        minds = {who: Mind(("silence", {}), ("settle", dict(remember="1", forget="-"))) for who in Shore.cast}
+        minds = {who: Mind(("silence", {}), ("settle", dict(KEEP, remember="1"))) for who in Shore.cast}
         minds["PROVIDENCE"] = Broken(())
         game = Game(Shore(), CHARACTERS, minds, Stage())
         await game.run(1)

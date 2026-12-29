@@ -68,8 +68,8 @@ def _parameters(personality: Personality) -> dict[str, str]:
     numbers = f"через запятую или {NOTHING}"
     parameters = {
         "remember": f"Номера событий встречи, которые нужно запомнить, {numbers}",
-        "forget": f"Номера прежних воспоминаний, которые уступят место, {numbers}. "
-                  f"Забыть можно ровно столько, сколько не помещается",
+        "forget": f"Номера прежних воспоминаний, которые нужно забыть, {numbers}. "
+                  "Сколько забыть, решаешь ты, но новое должно поместиться",
     }
     if personality.priorities:
         parameters |= {

@@ -16,7 +16,7 @@ def personal(name: str) -> dict[str, Tool]:
 
 
 def test_personal_tools_are_distinct() -> None:
-    assert set(CHARACTERS) == {"PROVIDENCE", "LUCIFER", "METATRON", "GABRIEL", "ENOCH"}
+    assert set(CHARACTERS) == {"PROVIDENCE", "LUCIFER", "METATRON", "ENOCH"}
     seen = {"speak", "silence", "remember", "recall"}
     for name in CHARACTERS:
         tools = personal(name)
@@ -96,17 +96,22 @@ def test_metatron_keeps_the_original_voices_distinct() -> None:
     assert "8640" in malum and "+60" in malum
 
 
-def test_gabriel_counts_flashes_and_enoch_compares_intervals() -> None:
-    flashes = personal("GABRIEL")["count_flashes"]
-    assert flashes.call({"samples": "0110010"}).endswith("2.")
-    assert flashes.call({"samples": "111"}).endswith("1.")
+@pytest.mark.parametrize(("role", "priorities"), [
+    ("LUCIFER", {"colonies", "doubt"}), ("METATRON", {"love", "suffering"}), ("ENOCH", {"past"}),
+])
+def test_priorities_are_explained_by_the_character(role: str, priorities: set[str]) -> None:
+    personality = CHARACTERS[role](Subject(role)).personality
+    assert personality.priorities.keys() == priorities
+    assert all(name in personality.core.character for name in priorities)
+
+
+def test_enoch_compares_intervals() -> None:
     period = personal("ENOCH")["check_period"]
     assert period.call(dict(first="2", second="5", third="8")).endswith("равны 3.")
     assert period.call(dict(first="2", second="5", third="9")).endswith("3 и 4.")
 
 
 @pytest.mark.parametrize(("role", "tool", "arguments"), [
-    ("GABRIEL", "count_flashes", dict(samples="11?01")),
     ("ENOCH", "check_period", dict(first="2", second="5", third="4")),
     ("PROVIDENCE", "recall_decision", dict(context=" ")),
     ("LUCIFER", "hypotheses", dict(duplicate="да", later="?", persists="?", goal="может быть")),
